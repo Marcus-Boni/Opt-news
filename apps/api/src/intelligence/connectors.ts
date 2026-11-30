@@ -4,7 +4,7 @@
 import type { CreatableSourceKind, SourceConfig } from "@optnews/contracts";
 import { type FeedEntry, parseFeed, plainText } from "./feeds.ts";
 import type { FetchResult } from "./fetch.ts";
-import { MissingCredentialError, SchemaDriftError } from "./health.ts";
+import { FetchHttpError, MissingCredentialError, SchemaDriftError } from "./health.ts";
 
 export interface ConnectorBases {
   hnBaseUrl: string;
@@ -339,20 +339,86 @@ async function collectGithubReleases(
   return { entries, notModified: false, etag: res.etag, lastModified: res.lastModified };
 }
 
-/** Reddit official public RSS/Atom feed (documented, keyless, zero browser cookies). */
+/** Reddit official public RSS/Atom feed, with automatic ScrapeCreators BYOK fallback on 403/404/429. */
 async function collectReddit(
   source: ConnectorSource,
   fetchFn: ConnectorFetch,
   runtime: ConnectorRuntime,
 ): Promise<ConnectorOutput> {
   const url = source.feedUrl || resolveConnectorUrl("reddit", source.config, runtime.bases);
-  const res = await fetchFull(fetchFn, url, {
-    etag: source.etag,
-    lastModified: source.lastModified,
-    accept: "feed",
+  try {
+    const res = await fetchFull(fetchFn, url, {
+      etag: source.etag,
+      lastModified: source.lastModified,
+      accept: "feed",
+    });
+    if (res.notModified)
+      return { entries: [], notModified: true, etag: source.etag, lastModified: source.lastModified };
+    return { entries: parseFeed(res.body), notModified: false, etag: res.etag, lastModified: res.lastModified };
+  } catch (err) {
+    const status = err instanceof FetchHttpError ? err.status : null;
+    const scKey = runtime.credentials.scrapecreatorsApiKey;
+    if (!scKey || (status !== 403 && status !== 404 && status !== 429)) throw err;
+    return collectRedditViaScrapeCreators(source, fetchFn, runtime, scKey);
+  }
+}
+
+async function collectRedditViaScrapeCreators(
+  source: ConnectorSource,
+  fetchFn: ConnectorFetch,
+  runtime: ConnectorRuntime,
+  apiKey: string,
+): Promise<ConnectorOutput> {
+  const base = trimSlash(runtime.bases.scrapecreatorsBaseUrl);
+  const sub = source.config.subreddit;
+  const endpoint = sub
+    ? `${base}/v1/reddit/subreddit?${new URLSearchParams({ subreddit: sub, sort: "top", timeframe: "month" }).toString()}`
+    : `${base}/v1/reddit/search?${new URLSearchParams({ query: sanitizeTechQuery(source.config.query ?? "AI"), sort: "top", timeframe: "month" }).toString()}`;
+  const res = await fetchFull(fetchFn, endpoint, {
+    accept: "json",
+    headers: { "x-api-key": apiKey },
+    maxBytes: 10 * 1024 * 1024,
   });
-  if (res.notModified) return { entries: [], notModified: true, etag: source.etag, lastModified: source.lastModified };
-  return { entries: parseFeed(res.body), notModified: false, etag: res.etag, lastModified: res.lastModified };
+  if (res.notModified) return { entries: [], notModified: true, etag: null, lastModified: null };
+  const payload = parseJsonObject(res.body, "Reddit (ScrapeCreators)");
+  const posts =
+    (Array.isArray(payload.posts) && payload.posts) || (Array.isArray(payload.data) && payload.data) || null;
+  if (!posts) throw new SchemaDriftError("Reddit (ScrapeCreators): lista de posts ausente no JSON");
+
+  const entries: FeedEntry[] = [];
+  for (const raw of posts) {
+    if (!raw || typeof raw !== "object") continue;
+    const post = raw as Record<string, unknown>;
+    const id = String(post.id ?? post.name ?? "").trim();
+    const title = plainText(String(post.title ?? ""), 300);
+    const permalink = typeof post.permalink === "string" ? post.permalink.trim() : "";
+    const link = permalink
+      ? permalink.startsWith("http")
+        ? permalink
+        : `https://www.reddit.com${permalink}`
+      : typeof post.url === "string"
+        ? post.url.trim()
+        : "";
+    if (!id || !title || !link) continue;
+    const bodyText = typeof post.selftext === "string" ? plainText(post.selftext, 450) : null;
+    const score = typeof post.score === "number" ? post.score : typeof post.ups === "number" ? post.ups : null;
+    const comments = typeof post.num_comments === "number" ? post.num_comments : null;
+    const meta = [
+      sub ? `r/${sub}` : typeof post.subreddit === "string" ? `r/${post.subreddit}` : null,
+      score !== null ? `${score} votos` : null,
+      comments !== null ? `${comments} comentários` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    entries.push({
+      guid: `reddit:${id}`,
+      title,
+      link,
+      excerpt: bodyText ? `${bodyText}${meta ? ` (${meta})` : ""}`.slice(0, 600) : meta || null,
+      publishedAt: toIsoDate(post.created_at_iso ?? post.created_utc ?? post.created),
+    });
+  }
+  return { entries, notModified: false, etag: null, lastModified: null };
 }
 
 /** YouTube official channel Atom feed (summary + link only; no video download or full transcript storage). */
@@ -457,8 +523,8 @@ async function collectScrapeCreators(
   const query = sanitizeTechQuery(source.config.query ?? "AI");
   const endpointByPlatform: Record<"tiktok" | "instagram" | "linkedin", string> = {
     tiktok: "/v1/tiktok/search/keyword",
-    instagram: "/v1/instagram/reels/search",
-    linkedin: "/v1/linkedin/posts/search",
+    instagram: "/v2/instagram/reels/search",
+    linkedin: "/v1/linkedin/search/posts",
   };
   const params = new URLSearchParams({ query });
   const base = trimSlash(runtime.bases.scrapecreatorsBaseUrl);
@@ -487,11 +553,28 @@ async function collectScrapeCreators(
     const outer = entry as Record<string, unknown>;
     const item =
       outer.aweme_info && typeof outer.aweme_info === "object" ? (outer.aweme_info as Record<string, unknown>) : outer;
-    const id = String(item.aweme_id ?? item.id ?? item.shortcode ?? item.urn ?? "").trim();
-    const caption = plainText(String(item.desc ?? item.caption ?? item.text ?? item.title ?? ""), 500);
-    const authorObj = item.author && typeof item.author === "object" ? (item.author as Record<string, unknown>) : null;
+    const id = String(
+      item.aweme_id ?? item.id ?? item.shortcode ?? item.activityUrn ?? item.contentUrn ?? item.urn ?? "",
+    ).trim();
+    const caption = plainText(
+      String(item.desc ?? item.caption ?? item.description ?? item.text ?? item.title ?? ""),
+      500,
+    );
+    const authorObj =
+      item.author && typeof item.author === "object"
+        ? (item.author as Record<string, unknown>)
+        : item.owner && typeof item.owner === "object"
+          ? (item.owner as Record<string, unknown>)
+          : null;
     const author = String(
-      authorObj?.unique_id ?? authorObj?.username ?? authorObj?.name ?? item.author_name ?? item.username ?? "",
+      authorObj?.unique_id ??
+        authorObj?.username ??
+        authorObj?.handle ??
+        authorObj?.full_name ??
+        authorObj?.name ??
+        item.author_name ??
+        item.username ??
+        "",
     ).trim();
     const rawUrl = String(item.share_url ?? item.url ?? item.permalink ?? "").trim();
     const fallbackUrl =
@@ -509,7 +592,14 @@ async function collectScrapeCreators(
       title: `${prefix}: ${caption.slice(0, 140)}`.slice(0, 300),
       link,
       excerpt: caption,
-      publishedAt: toIsoDate(item.create_time ?? item.created_at ?? item.taken_at ?? item.published_at),
+      publishedAt: toIsoDate(
+        item.create_time ??
+          item.created_at ??
+          item.created_at_iso ??
+          item.taken_at ??
+          item.datePublished ??
+          item.published_at,
+      ),
     });
   }
   return { entries, notModified: false, etag: null, lastModified: null };

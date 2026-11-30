@@ -422,8 +422,10 @@ describe("multi-source connectors, sightings, entity recall, Radar 30d and perio
       }
 
       if (
-        url.pathname.startsWith("/v1/") &&
-        (url.pathname.endsWith("/search") || url.pathname.endsWith("/search/keyword"))
+        (url.pathname.startsWith("/v1/") || url.pathname.startsWith("/v2/")) &&
+        (url.pathname.endsWith("/search") ||
+          url.pathname.endsWith("/search/keyword") ||
+          url.pathname.endsWith("/search/posts"))
       ) {
         scHits++;
         if (req.headers["x-api-key"] !== "test-sc-key") {

@@ -228,7 +228,7 @@ export const MULTI_SOURCE_FREE: SourceSeedEntry[] = [
     kind: "reddit",
     config: { subreddit: "LocalLLaMA", windowDays: 30 },
     tier: "T2",
-    intervalMinutes: 120,
+    intervalMinutes: 1440,
   },
   {
     id: "reddit-machinelearning",
@@ -236,7 +236,7 @@ export const MULTI_SOURCE_FREE: SourceSeedEntry[] = [
     kind: "reddit",
     config: { subreddit: "MachineLearning", windowDays: 30 },
     tier: "T1_5",
-    intervalMinutes: 180,
+    intervalMinutes: 1440,
   },
   {
     id: "yt-google-deepmind",
