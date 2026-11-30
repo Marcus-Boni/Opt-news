@@ -145,12 +145,17 @@ function Panorama({ briefing }: { briefing: Briefing }) {
           {briefing.overview}
         </p>
       )}
-      <Button asChild className="mt-7">
-        <Link to={`/briefings/${briefing.date}`}>
-          Ler o briefing completo
-          <ArrowRight data-icon="inline-end" />
-        </Link>
-      </Button>
+      <div className="mt-7 flex flex-wrap gap-2">
+        <Button asChild>
+          <Link to={`/briefings/${briefing.date}`}>
+            Ler o briefing completo
+            <ArrowRight data-icon="inline-end" />
+          </Link>
+        </Button>
+        <Button asChild variant="secondary">
+          <Link to="/radar">Radar dos últimos 30 dias</Link>
+        </Button>
+      </div>
     </section>
   );
 }
@@ -233,6 +238,14 @@ export function Home() {
     <Page
       title="Briefing"
       subtitle={`${today.charAt(0).toUpperCase()}${today.slice(1)} · horário de Brasília`}
+      actions={
+        <Button asChild variant="outline" size="sm">
+          <Link to="/radar">
+            Últimos 30 dias
+            <ArrowRight data-icon="inline-end" />
+          </Link>
+        </Button>
+      }
       rail={rail}
       hero={lead && <Cover story={lead} topicLabel={label} />}
     >

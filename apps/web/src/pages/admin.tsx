@@ -1,9 +1,15 @@
 // Administração (N-01): sources, their health and what the curation pipeline did with their items. Curators pause,
 // resume and change cadence; admins also register sources and change name, feed URL and tier. The server enforces
 // all of it; the page only hides what the member cannot do.
-import type { SourceDetail, SourceStatus } from "@optnews/contracts";
+import type {
+  ConnectorReadiness,
+  CreatableSourceKind,
+  SourceConfig,
+  SourceDetail,
+  SourceStatus,
+} from "@optnews/contracts";
 import { toast } from "sonner";
-import { ArrowLeft, Plus } from "lucide-react";
+import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { Link } from "@/link";
@@ -20,7 +26,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 import { reducedMotion } from "@/motion";
 import { api, useAction, useApi } from "../api.ts";
-import { formatDateTime, plural, TIER } from "../format.ts";
+import { formatDateTime, plural, SOURCE_HEALTH, SOURCE_KIND_LABEL, TIER } from "../format.ts";
 import { useMe } from "../session.tsx";
 import { ActivityMap, WeekStrip } from "@/components/activity";
 import { Async, ExternalLink, Fact, Facts, Page, Pill, ProblemNote, Section, Time } from "../ui.tsx";
@@ -41,16 +47,39 @@ const SUBMISSIONS = "Indicações da comunidade (links enviados por membros)";
 /** A web_list source has no feed: a listing page whose article links start with a prefix (ADR-0015). */
 const PREFIX_HELP = "Só links que começam com este endereço viram itens. Precisa ser do mesmo site da listagem.";
 
-function KindSelect({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
+const CREATABLE_KINDS: CreatableSourceKind[] = [
+  "rss",
+  "web_list",
+  "hackernews",
+  "arxiv",
+  "github_releases",
+  "reddit",
+  "youtube",
+  "x_api",
+  "scrapecreators",
+];
+
+function KindSelect({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: CreatableSourceKind;
+  onChange: (v: CreatableSourceKind) => void;
+}) {
   return (
-    <Select name="kind" value={value} onValueChange={onChange}>
+    <Select name="kind" value={value} onValueChange={(v) => onChange(v as CreatableSourceKind)}>
       <SelectTrigger id={id} className="w-full data-[size=default]:h-9">
         <SelectValue placeholder="Escolha o tipo…" />
       </SelectTrigger>
       <SelectContent>
         <SelectGroup>
-          <SelectItem value="rss">Feed RSS ou Atom</SelectItem>
-          <SelectItem value="web_list">Página de listagem (site sem feed)</SelectItem>
+          {CREATABLE_KINDS.map((k) => (
+            <SelectItem key={k} value={k}>
+              {SOURCE_KIND_LABEL[k] ?? k}
+            </SelectItem>
+          ))}
         </SelectGroup>
       </SelectContent>
     </Select>
@@ -59,10 +88,185 @@ function KindSelect({ id, value, onChange }: { id: string; value: string; onChan
 
 function Health({ s }: { s: SourceStatus }) {
   if (!s.active) return <Pill>Pausada</Pill>;
-  if (s.lastError) return <Pill tone="error">Com erro</Pill>;
   if (s.kind === "submission") return <Pill tone="success">Recebendo indicações</Pill>;
-  if (!s.lastSuccessAt) return <Badge variant="outline">Aguardando 1ª coleta</Badge>;
-  return <Pill tone="success">Coletando</Pill>;
+  const state = SOURCE_HEALTH[s.healthState] ?? (s.lastError ? SOURCE_HEALTH.error : SOURCE_HEALTH.idle);
+  if (s.healthState === "idle" && !s.lastSuccessAt && !s.lastError) {
+    return <Badge variant="outline">Aguardando 1ª coleta</Badge>;
+  }
+  return <Pill tone={state?.tone ?? "neutral"}>{state?.label ?? s.healthState}</Pill>;
+}
+
+function connectorConfigFromForm(kind: string, f: FormData): SourceConfig | undefined {
+  if (kind === "rss" || kind === "web_list" || kind === "submission") return undefined;
+  const str = (key: string) => {
+    const v = String(f.get(key) ?? "").trim();
+    return v || undefined;
+  };
+  const num = (key: string) => {
+    const raw = String(f.get(key) ?? "").trim();
+    if (!raw) return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.trunc(n) : undefined;
+  };
+  const config: SourceConfig = {};
+  if (kind === "hackernews") {
+    config.query = str("cfgQuery");
+    config.minPoints = num("cfgMinPoints");
+    config.windowDays = num("cfgWindowDays");
+  } else if (kind === "arxiv") {
+    config.category = str("cfgCategory");
+    config.query = str("cfgQuery");
+    config.windowDays = num("cfgWindowDays");
+  } else if (kind === "github_releases") {
+    config.repo = str("cfgRepo");
+    config.windowDays = num("cfgWindowDays");
+  } else if (kind === "reddit") {
+    config.subreddit = str("cfgSubreddit");
+    config.query = str("cfgQuery");
+    config.windowDays = num("cfgWindowDays");
+  } else if (kind === "youtube") {
+    config.channelId = str("cfgChannelId");
+    config.windowDays = num("cfgWindowDays");
+  } else if (kind === "x_api") {
+    config.query = str("cfgQuery");
+    config.windowDays = num("cfgWindowDays");
+  } else if (kind === "scrapecreators") {
+    const platform = str("cfgPlatform");
+    if (platform === "tiktok" || platform === "instagram" || platform === "linkedin") config.platform = platform;
+    config.query = str("cfgQuery");
+    config.windowDays = num("cfgWindowDays");
+  }
+  return config;
+}
+
+function ConnectorFields({ kind, config = {} }: { kind: string; config?: SourceConfig }) {
+  if (kind === "rss" || kind === "web_list" || kind === "submission") return null;
+  return (
+    <>
+      {kind === "github_releases" && (
+        <Field>
+          <FieldLabel htmlFor="cfg-repo">Repositório (org/repo)</FieldLabel>
+          <Input
+            id="cfg-repo"
+            name="cfgRepo"
+            required
+            defaultValue={config.repo ?? ""}
+            placeholder="Ex.: modelcontextprotocol/typescript-sdk"
+          />
+          <FieldDescription>
+            Usa a API oficial de releases do GitHub (GITHUB_TOKEN opcional no servidor).
+          </FieldDescription>
+        </Field>
+      )}
+      {kind === "youtube" && (
+        <Field>
+          <FieldLabel htmlFor="cfg-channel">ID do canal no YouTube</FieldLabel>
+          <Input
+            id="cfg-channel"
+            name="cfgChannelId"
+            required
+            defaultValue={config.channelId ?? ""}
+            placeholder="Ex.: UC_x5XG1OV2P6uZZ5FSM9Ttw"
+          />
+          <FieldDescription>Lê apenas o feed Atom oficial do canal (título, descrição curta e link).</FieldDescription>
+        </Field>
+      )}
+      {kind === "reddit" && (
+        <Field>
+          <FieldLabel htmlFor="cfg-sub">Subreddit (opcional se informar termo)</FieldLabel>
+          <Input
+            id="cfg-sub"
+            name="cfgSubreddit"
+            defaultValue={config.subreddit ?? ""}
+            placeholder="Ex.: LocalLLaMA ou MachineLearning"
+          />
+          <FieldDescription>Coleta pelo feed RSS oficial do Reddit, sem cookies nem login pessoal.</FieldDescription>
+        </Field>
+      )}
+      {kind === "arxiv" && (
+        <Field>
+          <FieldLabel htmlFor="cfg-cat">Categoria arXiv</FieldLabel>
+          <Input
+            id="cfg-cat"
+            name="cfgCategory"
+            defaultValue={config.category ?? "cs.AI"}
+            placeholder="Ex.: cs.AI, cs.CL, cs.LG, cs.SE"
+          />
+          <FieldDescription>Filtra pela janela de submissão antes de limitar resultados.</FieldDescription>
+        </Field>
+      )}
+      {kind === "scrapecreators" && (
+        <Field>
+          <FieldLabel htmlFor="cfg-platform">Plataforma (ScrapeCreators BYOK)</FieldLabel>
+          <Select name="cfgPlatform" defaultValue={config.platform ?? "tiktok"}>
+            <SelectTrigger id="cfg-platform" className="w-full data-[size=default]:h-9">
+              <SelectValue placeholder="Escolha a plataforma…" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="tiktok">TikTok</SelectItem>
+                <SelectItem value="instagram">Instagram</SelectItem>
+                <SelectItem value="linkedin">LinkedIn</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <FieldDescription>
+            Requer SCRAPECREATORS_API_KEY no ambiente do servidor. Guarda apenas legenda curta, autor e link.
+          </FieldDescription>
+        </Field>
+      )}
+      {(kind === "hackernews" ||
+        kind === "arxiv" ||
+        kind === "reddit" ||
+        kind === "x_api" ||
+        kind === "scrapecreators") && (
+        <Field>
+          <FieldLabel htmlFor="cfg-query">
+            Termo de busca {kind === "arxiv" || kind === "reddit" ? "(opcional)" : ""}
+          </FieldLabel>
+          <Input
+            id="cfg-query"
+            name="cfgQuery"
+            required={kind === "hackernews" || kind === "x_api" || kind === "scrapecreators"}
+            defaultValue={config.query ?? ""}
+            placeholder="Ex.: AI agents OR MCP OR GPT-6"
+          />
+          <FieldDescription>
+            {kind === "x_api"
+              ? "Usa X API v2 oficial (requer X_BEARER_TOKEN no ambiente do servidor; nunca usa cookies)."
+              : "Preserva termos técnicos como C++, C#, .NET e Node.js."}
+          </FieldDescription>
+        </Field>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {kind === "hackernews" && (
+          <Field>
+            <FieldLabel htmlFor="cfg-points">Pontos mínimos</FieldLabel>
+            <Input
+              id="cfg-points"
+              name="cfgMinPoints"
+              type="number"
+              min={0}
+              max={5000}
+              defaultValue={config.minPoints ?? 20}
+            />
+          </Field>
+        )}
+        <Field>
+          <FieldLabel htmlFor="cfg-window">Janela (dias)</FieldLabel>
+          <Input
+            id="cfg-window"
+            name="cfgWindowDays"
+            type="number"
+            min={1}
+            max={30}
+            defaultValue={config.windowDays ?? 30}
+          />
+          <FieldDescription>Até 30 dias para acompanhar novidades recentes.</FieldDescription>
+        </Field>
+      </div>
+    </>
+  );
 }
 
 /** Pause or resume, used in the list and on the source page. */
@@ -129,21 +333,110 @@ function IntervalSelect({ id, defaultValue }: { id: string; defaultValue: number
   );
 }
 
+interface SourcePreset {
+  id: string;
+  label: string;
+  name: string;
+  kind: CreatableSourceKind;
+  tier: "T1" | "T1_5" | "T2";
+  intervalMinutes: number;
+  config: SourceConfig;
+}
+
+const SOURCE_PRESETS: SourcePreset[] = [
+  {
+    id: "hn-ai",
+    label: "Hacker News IA",
+    name: "Hacker News — IA e Agentes",
+    kind: "hackernews",
+    tier: "T1_5",
+    intervalMinutes: 60,
+    config: { query: "AI agents OR LLM OR MCP", minPoints: 40, windowDays: 30 },
+  },
+  {
+    id: "arxiv-ai",
+    label: "arXiv cs.AI",
+    name: "arXiv — Inteligência Artificial (cs.AI)",
+    kind: "arxiv",
+    tier: "T1",
+    intervalMinutes: 360,
+    config: { category: "cs.AI", query: "agents OR reasoning", windowDays: 30 },
+  },
+  {
+    id: "gh-mcp",
+    label: "GitHub MCP",
+    name: "GitHub Releases — MCP TypeScript SDK",
+    kind: "github_releases",
+    tier: "T1",
+    intervalMinutes: 120,
+    config: { repo: "modelcontextprotocol/typescript-sdk", windowDays: 30 },
+  },
+  {
+    id: "reddit-llm",
+    label: "Reddit LocalLLaMA",
+    name: "Reddit — r/LocalLLaMA",
+    kind: "reddit",
+    tier: "T2",
+    intervalMinutes: 120,
+    config: { subreddit: "LocalLLaMA", windowDays: 30 },
+  },
+  {
+    id: "yt-deepmind",
+    label: "YouTube DeepMind",
+    name: "YouTube — Google DeepMind",
+    kind: "youtube",
+    tier: "T1",
+    intervalMinutes: 360,
+    config: { channelId: "UCP7jMXSY2xbc3KCAE0MHQ-A", windowDays: 30 },
+  },
+  {
+    id: "x-ai",
+    label: "X API v2 (BYOK)",
+    name: "X — Lançamentos de IA e Agentes",
+    kind: "x_api",
+    tier: "T2",
+    intervalMinutes: 120,
+    config: { query: "(AI agents OR MCP OR LLM) -is:retweet lang:en", windowDays: 7 },
+  },
+  {
+    id: "sc-tiktok",
+    label: "TikTok / IG / LinkedIn",
+    name: "TikTok — Tendências de IA (ScrapeCreators)",
+    kind: "scrapecreators",
+    tier: "T2",
+    intervalMinutes: 360,
+    config: { platform: "tiktok", query: "AI agents engineering", windowDays: 30 },
+  },
+];
+
 function NewSourceForm({ onCancel }: { onCancel: () => void }) {
   const create = useAction();
   const navigate = useNavigate();
-  const [kind, setKind] = useState("rss");
+  const [kind, setKind] = useState<CreatableSourceKind>("rss");
+  const [preset, setPreset] = useState<SourcePreset | null>(null);
+  const [presetRev, setPresetRev] = useState(0);
   const listing = kind === "web_list";
+  const needsUrl = kind === "rss" || kind === "web_list";
+
+  const applyPreset = (p: SourcePreset) => {
+    setKind(p.kind);
+    setPreset(p);
+    setPresetRev((n) => n + 1);
+  };
+
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    const rawUrl = String(f.get("feedUrl") ?? "").trim();
+    const config = connectorConfigFromForm(kind, f);
     const res = await create.run(() =>
       api("createSource", {
         body: {
           name: String(f.get("name") ?? ""),
-          kind: listing ? "web_list" : "rss",
-          feedUrl: String(f.get("feedUrl") ?? ""),
+          kind,
+          ...(rawUrl && { feedUrl: rawUrl }),
           ...(listing && f.get("linkPrefix") && { linkPrefix: String(f.get("linkPrefix")) }),
+          ...(config && { config }),
           tier: String(f.get("tier")) as "T1" | "T1_5" | "T2",
           intervalMinutes: Number(f.get("interval")),
         },
@@ -156,13 +449,32 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
   };
   return (
     <form onSubmit={submit} className="flex flex-1 flex-col gap-6 px-4 pb-6" aria-label="Nova fonte">
-      <FieldGroup>
+      <div className="flex flex-col gap-2">
+        <p className="text-xs font-medium text-muted-foreground">Modelos prontos (preenche os campos abaixo)</p>
+        <div className="flex flex-wrap gap-1.5">
+          {SOURCE_PRESETS.map((p) => (
+            <Button
+              key={p.id}
+              type="button"
+              variant={preset?.id === p.id ? "secondary" : "outline"}
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              onClick={() => applyPreset(p)}
+            >
+              {p.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      <FieldGroup key={presetRev}>
         <Field>
           <FieldLabel htmlFor="nova-fonte-nome">Nome</FieldLabel>
           <Input
             id="nova-fonte-nome"
             name="name"
-            placeholder="Ex.: Blog de engenharia da Atlas AI…"
+            defaultValue={preset?.name ?? ""}
+            placeholder="Ex.: Hacker News — IA e Agentes…"
             required
             minLength={3}
             maxLength={120}
@@ -170,25 +482,34 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
         </Field>
         <Field>
           <FieldLabel htmlFor="nova-fonte-tipo">Tipo</FieldLabel>
-          <KindSelect id="nova-fonte-tipo" value={kind} onChange={setKind} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="nova-fonte-feed">{listing ? "Endereço da listagem" : "Endereço do feed"}</FieldLabel>
-          <Input
-            id="nova-fonte-feed"
-            name="feedUrl"
-            type="url"
-            className="h-9"
-            required
-            placeholder={listing ? "https://exemplo.com/blog…" : "https://exemplo.com/feed.xml…"}
-            aria-describedby="nova-fonte-feed-ajuda"
+          <KindSelect
+            id="nova-fonte-tipo"
+            value={kind}
+            onChange={(next) => {
+              setKind(next);
+              if (preset && preset.kind !== next) setPreset(null);
+            }}
           />
-          <FieldDescription id="nova-fonte-feed-ajuda">
-            {listing
-              ? "A página que lista os artigos. De cada artigo novo só são lidos título, descrição e data. Endereços de rede interna são recusados."
-              : "Endereços de rede interna são recusados."}
-          </FieldDescription>
         </Field>
+        {needsUrl && (
+          <Field>
+            <FieldLabel htmlFor="nova-fonte-feed">{listing ? "Endereço da listagem" : "Endereço do feed"}</FieldLabel>
+            <Input
+              id="nova-fonte-feed"
+              name="feedUrl"
+              type="url"
+              className="h-9"
+              required
+              placeholder={listing ? "https://exemplo.com/blog…" : "https://exemplo.com/feed.xml…"}
+              aria-describedby="nova-fonte-feed-ajuda"
+            />
+            <FieldDescription id="nova-fonte-feed-ajuda">
+              {listing
+                ? "A página que lista os artigos. De cada artigo novo só são lidos título, descrição e data. Endereços de rede interna são recusados."
+                : "Endereços de rede interna são recusados."}
+            </FieldDescription>
+          </Field>
+        )}
         {listing && (
           <Field>
             <FieldLabel htmlFor="nova-fonte-prefixo">Prefixo dos links (opcional)</FieldLabel>
@@ -205,13 +526,14 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
             </FieldDescription>
           </Field>
         )}
+        <ConnectorFields kind={kind} config={preset?.kind === kind ? preset.config : undefined} />
         <Field>
           <FieldLabel htmlFor="nova-fonte-nivel">Nível da fonte</FieldLabel>
-          <TierSelect id="nova-fonte-nivel" defaultValue="T2" />
+          <TierSelect id="nova-fonte-nivel" defaultValue={preset?.tier ?? "T2"} />
         </Field>
         <Field>
           <FieldLabel htmlFor="nova-fonte-intervalo">Coletar a cada</FieldLabel>
-          <IntervalSelect id="nova-fonte-intervalo" defaultValue={60} />
+          <IntervalSelect id="nova-fonte-intervalo" defaultValue={preset?.intervalMinutes ?? 60} />
         </Field>
       </FieldGroup>
       <ProblemNote error={create.error} />
@@ -358,9 +680,14 @@ function SourcesTable({ rows, onSaved }: { rows: SourceStatus[]; onSaved: () => 
                   </>
                 ) : (
                   <>
-                    {TIER[s.tier]}
-                    {s.kind === "web_list" && " · listagem sem feed"} · a cada {intervalLabel(s.intervalMinutes)} ·
+                    {TIER[s.tier]} · {SOURCE_KIND_LABEL[s.kind] ?? s.kind} · a cada {intervalLabel(s.intervalMinutes)} ·
                     última coleta {s.lastSuccessAt ? <Time iso={s.lastSuccessAt} /> : "nunca"}
+                    {s.retryAfterAt && (
+                      <>
+                        {" "}
+                        · retoma <Time iso={s.retryAfterAt} />
+                      </>
+                    )}
                   </>
                 )}
               </p>
@@ -401,9 +728,42 @@ function SourcesTable({ rows, onSaved }: { rows: SourceStatus[]; onSaved: () => 
   );
 }
 
+const MODE_LABEL: Record<ConnectorReadiness["mode"], string> = {
+  official_free: "Oficial grátis",
+  official_byok: "BYOK oficial",
+  partner_byok: "BYOK parceiro",
+};
+
+function ConnectorReadinessGrid({ items }: { items: ConnectorReadiness[] }) {
+  return (
+    <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map((c) => (
+        <li key={c.kind} className="surface flex flex-col gap-2 rounded-2xl p-4 text-sm">
+          <div className="flex items-start justify-between gap-2">
+            <span className="font-medium text-foreground">{SOURCE_KIND_LABEL[c.kind] ?? c.kind}</span>
+            <Pill tone={c.configured ? "success" : "warning"}>{c.configured ? "Pronto" : "Chave ausente"}</Pill>
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">{c.note}</p>
+          <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-1">
+            <Badge variant="outline" className="text-[11px]">
+              {MODE_LABEL[c.mode]}
+            </Badge>
+            {c.envVar && (
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                {c.envVar}
+              </code>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Admin() {
   const me = useMe();
   const sources = useApi("sourceStatus", {}, me.can.moderate);
+  const connectors = useApi("connectorReadiness", {}, me.can.moderate);
   const activity = useApi("activity", {}, me.can.moderate);
   const [creating, setCreating] = useState(false);
   if (!me.can.moderate) return <NoAccess />;
@@ -424,8 +784,8 @@ export function Admin() {
               <SheetHeader className="pr-12">
                 <SheetTitle className="text-lg font-semibold tracking-[-0.015em]">Nova fonte</SheetTitle>
                 <SheetDescription>
-                  Só feeds RSS ou Atom. O Opt News guarda título, trecho do feed e link — nunca o texto integral — até
-                  que a fonte tenha base legal para mais (Q-02).
+                  Feeds RSS/Atom, listagens web, APIs públicas (HN, arXiv, GitHub, Reddit RSS, YouTube Atom) ou
+                  conectores BYOK com chave no ambiente do servidor. Política summary_link: nunca guarda texto integral.
                 </SheetDescription>
               </SheetHeader>
               <NewSourceForm onCancel={() => setCreating(false)} />
@@ -441,6 +801,14 @@ export function Admin() {
             <Section title="Atividade do time">
               <Async q={activity} what="a atividade" lines={3}>
                 {(a) => <ActivityMap days={a.days} />}
+              </Async>
+            </Section>
+            <Section
+              title="Conectores disponíveis"
+              action={<span className="text-xs text-muted-foreground">Prontidão no ambiente do servidor</span>}
+            >
+              <Async q={connectors} what="os conectores" lines={3}>
+                {(list) => <ConnectorReadinessGrid items={list} />}
               </Async>
             </Section>
             <Section title="Fontes">
@@ -463,17 +831,19 @@ function ConfigForm({
   onSaved: (s: SourceDetail) => void;
 }) {
   const save = useAction();
-  const feed = source.kind !== "submission";
+  const feed = source.kind === "rss" || source.kind === "web_list";
   const listing = source.kind === "web_list";
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
+    const config = connectorConfigFromForm(source.kind, f);
     const body = canAdmin
       ? {
           intervalMinutes: Number(f.get("interval")),
           name: String(f.get("name") ?? ""),
           ...(feed && { feedUrl: String(f.get("feedUrl") ?? "") }),
           ...(listing && { linkPrefix: String(f.get("linkPrefix") ?? "") }),
+          ...(config && { config }),
           tier: String(f.get("tier")) as "T1" | "T1_5" | "T2",
         }
       : { intervalMinutes: Number(f.get("interval")) };
@@ -532,6 +902,7 @@ function ConfigForm({
                 <FieldDescription id="fonte-prefixo-ajuda">{PREFIX_HELP}</FieldDescription>
               </Field>
             )}
+            <ConnectorFields kind={source.kind} config={source.config} />
           </>
         )}
         <div className="grid gap-5 sm:grid-cols-2">
@@ -616,6 +987,46 @@ function RecentItems({ items }: { items: SourceDetail["recent"] }) {
   );
 }
 
+function CollectNowButton({ source, onDone }: { source: SourceDetail; onDone: () => void }) {
+  const act = useAction();
+  if (source.kind === "submission") return null;
+  const run = async () => {
+    const res = await act.run(() => api("collectSourceNow", { params: { sourceId: source.id } }));
+    if (res.ok) {
+      const r = res.value;
+      onDone();
+      if (r.error) {
+        const label = SOURCE_HEALTH[r.healthState]?.label ?? r.healthState;
+        toast.error(`Coleta: ${label}`, { description: r.error });
+      } else if (r.notModified) {
+        toast.success("Sem novidades (304)", { description: "O feed não mudou desde a última coleta." });
+      } else {
+        const parts = [
+          r.added > 0 && `+${plural(r.added, "novo item", "novos itens")}`,
+          r.sightings > 0 && `+${plural(r.sightings, "confirmação de URL", "confirmações de URL")}`,
+          r.changed > 0 && `${plural(r.changed, "atualizado", "atualizados")}`,
+        ].filter(Boolean);
+        toast.success("Coleta concluída", {
+          description: parts.length > 0 ? parts.join(" · ") : "Nenhum item novo encontrado na janela.",
+        });
+      }
+    }
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Button variant="secondary" size="sm" onClick={run} disabled={act.pending} className="w-full">
+        {act.pending ? (
+          <Spinner data-icon="inline-start" aria-hidden="true" />
+        ) : (
+          <RefreshCw data-icon="inline-start" aria-hidden="true" />
+        )}
+        Coletar agora
+      </Button>
+      <ProblemNote error={act.error} />
+    </div>
+  );
+}
+
 export function SourcePage() {
   const me = useMe();
   const { sourceId = "" } = useParams();
@@ -634,9 +1045,12 @@ export function SourcePage() {
                   <Health s={s} />
                   <ActiveToggle source={s} onSaved={(next) => source.setData(() => next)} />
                 </div>
+                <CollectNowButton source={s} onDone={() => source.reload()} />
                 <Facts>
+                  <Fact term="Tipo">{SOURCE_KIND_LABEL[s.kind] ?? s.kind}</Fact>
                   <Fact term="Última tentativa">{s.lastAttemptAt ? formatDateTime(s.lastAttemptAt) : "nunca"}</Fact>
                   <Fact term="Último sucesso">{s.lastSuccessAt ? formatDateTime(s.lastSuccessAt) : "nunca"}</Fact>
+                  {s.retryAfterAt && <Fact term="Retomar após">{formatDateTime(s.retryAfterAt)}</Fact>}
                 </Facts>
                 {s.lastError && <p className="text-destructive">Último erro: {s.lastError}</p>}
                 <p className="text-xs text-muted-foreground">

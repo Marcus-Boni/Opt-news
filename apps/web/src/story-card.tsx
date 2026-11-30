@@ -43,6 +43,32 @@ export function ScoreMark({ score }: { score: number | null }) {
   );
 }
 
+export function EvidenceBadge({ evidence }: { evidence: Story["evidence"] }) {
+  if (evidence.confidence === "corroborated") {
+    return (
+      <Hint label="Confirmado independentemente por múltiplas fontes cadastradas">
+        <Badge variant="success" className="relative z-10 cursor-default">
+          {plural(evidence.sourcesCount, "fonte", "fontes")}
+        </Badge>
+      </Hint>
+    );
+  }
+  if (evidence.confidence === "thin_evidence") {
+    return (
+      <Hint label="Fonte única com nota próxima ao corte editorial; confira o original antes de citar">
+        <Badge variant="warning" className="relative z-10 cursor-default">
+          Evidência fraca
+        </Badge>
+      </Hint>
+    );
+  }
+  return (
+    <Hint label="Relatado por uma única fonte até o momento">
+      <span className="relative z-10 cursor-default text-muted-foreground/80">Fonte única</span>
+    </Hint>
+  );
+}
+
 export function StoryRow({
   story,
   topicLabel,
@@ -82,6 +108,8 @@ export function StoryRow({
           <span className="font-medium text-foreground/80">{story.source.name}</span>
           <Dot />
           <Time iso={story.originalPublishedAt ?? story.firstSeenAt} />
+          <Dot />
+          <EvidenceBadge evidence={story.evidence} />
           <StatusPill status={story.status} />
         </p>
         <ScoreMark score={story.editorialScore} />

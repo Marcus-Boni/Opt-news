@@ -30,16 +30,19 @@ import { api, useAction, useApi } from "../api.ts";
 import { Discussion } from "../discussion.tsx";
 import {
   formatDateTime,
+  hrefFor,
   INSIGHT_STATUS,
   isoToSaoPauloInput,
   LANGUAGE,
   PROPOSAL_STATUS,
   PROVIDER_LABEL,
   plural,
+  REF_LABEL,
+  relativeTime,
   saoPauloInputToIso,
 } from "../format.ts";
 import { useMe } from "../session.tsx";
-import { StatusPill, useTopics } from "../story-card.tsx";
+import { EvidenceBadge, StatusPill, useTopics } from "../story-card.tsx";
 import {
   AiTag,
   Dot,
@@ -537,6 +540,19 @@ export function StoryPage() {
                 </p>
               </div>
               <div>
+                <p className="text-muted-foreground">Cobertura e corroboração</p>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <EvidenceBadge evidence={s.evidence} />
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  {s.evidence.confidence === "corroborated"
+                    ? `Reportada independentemente por ${plural(s.evidence.sourcesCount, "fonte distinta", "fontes distintas")}.`
+                    : s.evidence.confidence === "thin_evidence"
+                      ? "Fonte única com nota próxima ao corte editorial; valide o material original."
+                      : "Ainda relatada por uma única fonte monitorada."}
+                </p>
+              </div>
+              <div>
                 <p className="text-muted-foreground">Relevância para a Optsolv</p>
                 {s.optsolvRelevanceScore === null ? (
                   <>
@@ -573,6 +589,38 @@ export function StoryPage() {
                   meta: c.source.name,
                 }))}
               />
+            </Section>
+          )}
+
+          {s.relatedInternal.length > 0 && (
+            <Section title="Já discutido na Optsolv">
+              <p className="mb-3 text-xs text-muted-foreground">
+                Contexto histórico interno: meetups, insights e debates anteriores ligados a este assunto.
+              </p>
+              <Trail
+                label="Contexto histórico interno relacionado"
+                items={s.relatedInternal.map((r) => ({
+                  key: `${r.type}-${r.id}`,
+                  title: r.title,
+                  to: hrefFor(r.type, r.id),
+                  meta: `${REF_LABEL[r.type] ?? r.type} · ${relativeTime(r.at)}`,
+                }))}
+              />
+            </Section>
+          )}
+
+          {s.sightings.length > 0 && (
+            <Section title="Mesma URL em outras fontes">
+              <ul className="flex flex-col gap-2 text-sm">
+                {s.sightings.map((sg) => (
+                  <li key={`${sg.sourceName}-${sg.observedAt}`} className="flex items-baseline justify-between gap-2">
+                    <ExternalLink href={sg.originalUrl}>{sg.sourceName}</ExternalLink>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      <Time iso={sg.observedAt} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </Section>
           )}
 

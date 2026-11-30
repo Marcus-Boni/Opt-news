@@ -15,6 +15,7 @@ import {
   Menu,
   MessagesSquare,
   Plus,
+  Radar,
   RotateCw,
   Search,
   SlidersHorizontal,
@@ -55,6 +56,7 @@ export { ChevronTrail as Trail, type TrailItem } from "@/components/chevron-trai
 
 const ICONS = {
   home: House,
+  radar: Radar,
   explore: Compass,
   community: MessagesSquare,
   meetups: CalendarDays,

@@ -49,6 +49,7 @@ const GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "Notícias",
     items: [
       { to: "/", label: "Início", icon: "home" },
+      { to: "/radar", label: "Últimos 30 dias", icon: "radar" },
       { to: "/explorar", label: "Explorar", icon: "explore" },
       { to: "/busca", label: "Busca", icon: "search" },
     ],

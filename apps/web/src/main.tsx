@@ -153,6 +153,11 @@ const router = createBrowserRouter([
               },
               { path: "explorar", lazy: page(() => import("./pages/explore.tsx"), "Explore"), loader: exploreLoader },
               {
+                path: "radar",
+                lazy: page(() => import("./pages/radar.tsx"), "RadarPage"),
+                loader: () => settle(prime("radar", { query: { days: 30, limit: 15 } })),
+              },
+              {
                 path: "noticias/:id",
                 lazy: page(() => import("./pages/story.tsx"), "StoryPage"),
                 loader: ({ params }) => settle(prime("getStory", id(params))),

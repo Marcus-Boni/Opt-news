@@ -131,6 +131,58 @@ export const ARTIFACT_KIND: Record<string, string> = {
 /** Source tiers, shown on Administração and Curadoria. */
 export const TIER: Record<string, string> = { T1: "Oficial (1ª mão)", T1_5: "Conta oficial", T2: "Mídia e pessoas" };
 
+export const SOURCE_KIND_LABEL: Record<string, string> = {
+  rss: "Feed RSS / Atom",
+  web_list: "Página de listagem",
+  submission: "Indicações da comunidade",
+  hackernews: "Hacker News (Algolia API)",
+  arxiv: "arXiv (Papers)",
+  github_releases: "GitHub Releases",
+  reddit: "Reddit (RSS oficial)",
+  youtube: "YouTube (Canal Atom)",
+  x_api: "X API v2 (BYOK)",
+  scrapecreators: "ScrapeCreators (TikTok / Instagram / LinkedIn)",
+};
+
+export const SOURCE_HEALTH: Record<
+  string,
+  { label: string; tone: "neutral" | "success" | "warning" | "error" | "accent" }
+> = {
+  idle: { label: "Aguardando 1ª coleta", tone: "neutral" },
+  ok: { label: "Coletando", tone: "success" },
+  no_results: { label: "Sem novos itens", tone: "neutral" },
+  partial: { label: "Coleta parcial", tone: "warning" },
+  rate_limited: { label: "Limite de taxa (429)", tone: "warning" },
+  auth_failed: { label: "Credencial ausente/inválida", tone: "error" },
+  payment_required: { label: "Créditos esgotados (402)", tone: "error" },
+  timeout: { label: "Tempo esgotado", tone: "warning" },
+  unreachable: { label: "Indisponível", tone: "error" },
+  schema_drift: { label: "Layout ou API alterado", tone: "error" },
+  error: { label: "Com erro", tone: "error" },
+};
+
+export const BRIEFING_KIND_LABEL: Record<string, string> = {
+  daily: "Diário",
+  weekly: "Semanal (7 dias)",
+  monthly: "Mensal (30 dias)",
+};
+
+const monthFmt = new Intl.DateTimeFormat("pt-BR", { timeZone: TZ, month: "long", year: "numeric" });
+
+export function formatPeriodKey(kind: string, key: string): string {
+  if (kind === "weekly" || /^\d{4}-W\d{2}$/.test(key)) {
+    const m = /^(\d{4})-W(\d{2})$/.exec(key);
+    return m ? `Semana ${Number(m[2])} de ${m[1]}` : key;
+  }
+  if (kind === "monthly" || /^\d{4}-\d{2}$/.test(key)) {
+    const m = /^(\d{4})-(\d{2})$/.exec(key);
+    if (!m) return key;
+    const text = monthFmt.format(new Date(`${m[1]}-${m[2]}-15T12:00:00-03:00`));
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  return formatDay(`${key}T12:00:00-03:00`);
+}
+
 /** Pipeline ids are internal; readers see a name. */
 export const PROVIDER_LABEL: Record<string, string> = { optnews: "Curadoria automática Opt News" };
 
