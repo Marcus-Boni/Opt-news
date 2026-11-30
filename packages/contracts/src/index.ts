@@ -40,6 +40,14 @@ export const Counts = z.object({ comments: z.int(), proposals: z.int(), insights
 /** N-06: the event a story belongs to; coverage = how many published stories cover it. */
 export const EventRef = z.object({ id: Id, title: z.string(), coverage: z.int() });
 
+/** Objective evidence signal shown alongside every story (X-05, ADR-0019): corroborated across sources vs single-source. */
+export const EVIDENCE_CONFIDENCE = ["corroborated", "single_source", "thin_evidence"] as const;
+export const EvidenceSignal = z.object({
+  sourcesCount: z.int().min(1),
+  confidence: z.enum(EVIDENCE_CONFIDENCE),
+});
+export type EvidenceSignal = z.infer<typeof EvidenceSignal>;
+
 export const StoryCard = z.object({
   id: Id,
   headline: z.string(),
@@ -56,6 +64,7 @@ export const StoryCard = z.object({
   status: z.enum(STORY_STATUS),
   counts: Counts,
   event: EventRef.nullable(),
+  evidence: EvidenceSignal,
 });
 export type StoryCard = z.infer<typeof StoryCard>;
 
@@ -69,6 +78,23 @@ export const StoryRef = z.object({
 
 export const ProposalSummary = z.object({ id: Id, title: z.string(), status: z.string(), votes: z.int() });
 export const InsightSummary = z.object({ id: Id, title: z.string(), status: z.string() });
+
+/** Historical internal context ("Já discutido na Optsolv"): ACL-filtered FTS matches across pillars (K-02, K-06). */
+export const RelatedInternal = z.object({
+  type: z.enum(["meetup", "insight", "story"]),
+  id: Id,
+  title: z.string(),
+  snippet: z.string(),
+  at: Instant,
+});
+export type RelatedInternal = z.infer<typeof RelatedInternal>;
+
+/** Additional source that observed the same canonical URL as this story. */
+export const StorySighting = z.object({
+  sourceName: z.string(),
+  originalUrl: z.url(),
+  observedAt: Instant,
+});
 
 export const StoryDetail = StoryCard.extend({
   language: z.string(),
@@ -86,6 +112,10 @@ export const StoryDetail = StoryCard.extend({
   retractedAt: Instant.nullable(),
   /** Every readable coverage of the same event, oldest first (includes this story). */
   event: z.object({ id: Id, title: z.string(), heatScore: z.number(), stories: z.array(StoryRef) }).nullable(),
+  /** Additional sources that surfaced the exact same canonical URL. */
+  sightings: z.array(StorySighting),
+  /** Prior internal meetups, insights and stories touching the same subject (dated context, ACL-enforced). */
+  relatedInternal: z.array(RelatedInternal),
   proposals: z.array(ProposalSummary),
   insights: z.array(InsightSummary),
 });
@@ -127,18 +157,57 @@ export const EventDetail = z.object({
 });
 export type EventDetail = z.infer<typeof EventDetail>;
 
-/** N-07. The overview is machine-written; it is withdrawn when a story it summarised is no longer shown. */
+export const BRIEFING_KINDS = ["daily", "weekly", "monthly"] as const;
+export const BriefingKind = z.enum(BRIEFING_KINDS);
+export type BriefingKind = z.infer<typeof BriefingKind>;
+
+export const TopicDelta = z.object({
+  topic: z.string(),
+  label: z.string(),
+  currentCount: z.int(),
+  previousCount: z.int(),
+  changePct: z.number(),
+  direction: z.enum(["up", "down", "flat", "new"]),
+});
+export type TopicDelta = z.infer<typeof TopicDelta>;
+
+export const BriefingMeta = z.object({
+  windowDays: z.int().min(1).max(31).default(1),
+  confidenceFloor: z.enum(["ok", "nothing_solid"]).default("ok"),
+  weakSignal: z.string().nullable().default(null),
+  topicDeltas: z.array(TopicDelta).default([]),
+  executiveSummary: z.string().nullable().default(null),
+  technicalHighlights: z.array(z.string()).default([]),
+  distinctSources: z.int().min(0).default(0),
+  multiSourceEvents: z.int().min(0).default(0),
+});
+export type BriefingMeta = z.infer<typeof BriefingMeta>;
+
+/** N-07 / NX-13. The overview is machine-written; it is withdrawn when a story it summarised is no longer shown. */
 export const Briefing = z.object({
-  date: z.iso.date(),
+  kind: BriefingKind,
+  /** Period identifier: YYYY-MM-DD (daily), YYYY-Www (weekly) or YYYY-MM (monthly). */
+  date: z.string(),
   generatedAt: Instant,
   overview: z.string().nullable(),
   overviewWithdrawn: z.boolean(),
   sections: z.array(z.object({ label: z.string(), stories: z.array(StoryCard) })),
+  meta: BriefingMeta,
   modelVersion: z.string().nullable(),
   policyVersion: z.string(),
 });
 export type Briefing = z.infer<typeof Briefing>;
-export const BriefingSummary = z.object({ date: z.iso.date(), generatedAt: Instant, items: z.int() });
+export const BriefingSummary = z.object({
+  kind: BriefingKind,
+  date: z.string(),
+  generatedAt: Instant,
+  items: z.int(),
+});
+export const BriefingListQuery = z.object({ kind: BriefingKind.default("daily") });
+export const BriefingGetQuery = z.object({ kind: BriefingKind.default("daily") });
+export const BriefingDateParam = z.object({
+  date: z.string().regex(/^(latest|\d{4}-\d{2}-\d{2}|\d{4}-W\d{2}|\d{4}-\d{2})$/),
+});
 
 // Community
 
@@ -325,15 +394,136 @@ export const SearchResult = z.object({ q: z.string(), hits: z.array(SearchHit) }
 export const SOURCE_TIERS = ["T1", "T1_5", "T2"] as const;
 export const SourceTier = z.enum(SOURCE_TIERS);
 
+export const CREATABLE_SOURCE_KINDS = [
+  "rss",
+  "web_list",
+  "hackernews",
+  "arxiv",
+  "github_releases",
+  "reddit",
+  "youtube",
+  "x_api",
+  "scrapecreators",
+] as const;
+export const SOURCE_KINDS = [...CREATABLE_SOURCE_KINDS, "submission"] as const;
+export const SourceKind = z.enum(SOURCE_KINDS);
+export type SourceKind = z.infer<typeof SourceKind>;
+export const CreatableSourceKind = z.enum(CREATABLE_SOURCE_KINDS);
+export type CreatableSourceKind = z.infer<typeof CreatableSourceKind>;
+
+export const SOURCE_HEALTH_STATES = [
+  "idle",
+  "ok",
+  "no_results",
+  "partial",
+  "rate_limited",
+  "auth_failed",
+  "payment_required",
+  "timeout",
+  "unreachable",
+  "schema_drift",
+  "error",
+] as const;
+export const SourceHealthState = z.enum(SOURCE_HEALTH_STATES);
+export type SourceHealthState = z.infer<typeof SourceHealthState>;
+
+/** Non-secret per-connector configuration stored on content.sources. Secrets live strictly in env / Key Vault. */
+export const SourceConfig = z.strictObject({
+  query: z.string().trim().min(1).max(200).optional(),
+  subreddit: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_]{2,50}$/)
+    .optional(),
+  channelId: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{6,64}$/)
+    .optional(),
+  repo: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
+    .optional(),
+  category: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9._-]{2,40}$/)
+    .optional(),
+  platform: z.enum(["tiktok", "instagram", "linkedin"]).optional(),
+  minPoints: z.int().min(0).max(5000).optional(),
+  windowDays: z.int().min(1).max(90).optional(),
+});
+export type SourceConfig = z.infer<typeof SourceConfig>;
+
+/** Live 7/14/30-day intelligence radar (E-002, N-06, N-07, ADR-0019). */
+export const RadarQuery = z.object({
+  days: z.coerce.number().int().min(1).max(30).default(30),
+  topic: z.string().max(60).optional(),
+  q: z.string().trim().max(200).optional(),
+  kind: SourceKind.optional(),
+  minSources: z.coerce.number().int().min(1).max(10).default(1),
+  limit: z.coerce.number().int().min(1).max(30).default(15),
+});
+export const RadarItem = StoryCard.extend({
+  velocityScore: z.number(),
+  distinctSources: z.int().min(1),
+});
+export type RadarItem = z.infer<typeof RadarItem>;
+
+export const RadarResponse = z.object({
+  windowDays: z.int(),
+  generatedAt: Instant,
+  outcome: z.enum(["ok", "nothing_solid"]),
+  weakSignal: z.string().nullable(),
+  summary: z.object({
+    totalStories: z.int(),
+    distinctSources: z.int(),
+    multiSourceEvents: z.int(),
+  }),
+  topicDeltas: z.array(TopicDelta),
+  items: z.array(RadarItem),
+  relatedInternal: z.array(RelatedInternal),
+  activeSources: z.array(z.object({ id: z.string(), name: z.string(), kind: SourceKind, count: z.int() })),
+  sourceKinds: z.array(z.object({ kind: SourceKind, count: z.int() })),
+});
+export type RadarResponse = z.infer<typeof RadarResponse>;
+
+/** Server-side readiness of each connector type (booleans only; never exposes credentials). */
+export const ConnectorReadiness = z.object({
+  kind: CreatableSourceKind,
+  configured: z.boolean(),
+  requiresKey: z.boolean(),
+  envVar: z.string().nullable(),
+  mode: z.enum(["official_free", "official_byok", "partner_byok"]),
+  note: z.string(),
+});
+export type ConnectorReadiness = z.infer<typeof ConnectorReadiness>;
+
+/** Result of an on-demand single-source collection triggered by a curator/admin. */
+export const CollectNowResult = z.object({
+  sourceId: z.string(),
+  healthState: SourceHealthState,
+  added: z.int(),
+  changed: z.int(),
+  sightings: z.int(),
+  archived: z.int(),
+  duplicates: z.int(),
+  notModified: z.boolean(),
+  error: z.string().nullable(),
+  retryAfterAt: Instant.nullable(),
+});
+export type CollectNowResult = z.infer<typeof CollectNowResult>;
+
 export const SourceStatus = z.object({
   id: z.string(),
   name: z.string(),
   tier: SourceTier,
   /**
-   * rss = collected feed; web_list = a listing page without a feed, whose article links start with linkPrefix
-   * (ADR-0015); submission = links members submit (N-11), never fetched as a feed.
+   * rss = collected feed; web_list = listing page without feed (ADR-0015); submission = member links (N-11);
+   * hackernews/arxiv/github_releases/reddit/youtube/x_api/scrapecreators = official or BYOK documented connectors (ADR-0019).
    */
-  kind: z.enum(["rss", "web_list", "submission"]),
+  kind: SourceKind,
   linkPrefix: z.string().nullable(),
   /** Selection threshold of the tier: two scores must add up to twice this. */
   threshold: z.int(),
@@ -342,6 +532,9 @@ export const SourceStatus = z.object({
   intervalMinutes: z.int(),
   /** ADR-0008: only headline, feed excerpt and link until a source has a legal basis for more (Q-02). */
   licensePolicy: z.enum(["summary_link"]),
+  healthState: SourceHealthState,
+  retryAfterAt: Instant.nullable(),
+  config: SourceConfig,
   lastAttemptAt: Instant.nullable(),
   lastSuccessAt: Instant.nullable(),
   lastError: z.string().nullable(),
@@ -393,21 +586,24 @@ export const SourceCreate = z.object({
     .regex(/^[a-z0-9][a-z0-9-]{1,48}$/)
     .optional(),
   name: z.string().trim().min(3).max(120),
-  /** The feed, or for web_list the listing page. */
-  feedUrl: z.string().trim().min(8).max(2048),
-  kind: z.enum(["rss", "web_list"]).default("rss"),
+  /** Required for rss/web_list; derived automatically when omitted for typed API connectors. */
+  feedUrl: z.string().trim().min(8).max(2048).optional(),
+  kind: CreatableSourceKind.default("rss"),
   /** web_list: only links starting with this become items; defaults to the listing address. */
   linkPrefix: z.string().trim().min(8).max(2048).optional(),
+  /** Non-secret connector parameters (query, subreddit, repo, channelId, platform, etc.). */
+  config: SourceConfig.optional(),
   tier: SourceTier,
   intervalMinutes: Interval.default(60),
 });
-/** Curators may pause/resume and change the cadence; name, addresses and tier are for admins (docs/09 RBAC). */
+/** Curators may pause/resume and change the cadence; name, addresses, config and tier are for admins (docs/09 RBAC). */
 export const SourceUpdate = z.object({
   active: z.boolean().optional(),
   intervalMinutes: Interval.optional(),
   name: z.string().trim().min(3).max(120).optional(),
   feedUrl: z.string().trim().min(8).max(2048).optional(),
   linkPrefix: z.string().trim().min(8).max(2048).optional(),
+  config: SourceConfig.optional(),
   tier: SourceTier.optional(),
 });
 
@@ -564,15 +760,24 @@ export const endpoints = {
   listBriefings: {
     method: "GET",
     path: "/api/v1/briefings",
-    summary: "Briefings diários publicados",
+    summary: "Briefings publicados (diário, semanal ou mensal)",
+    query: BriefingListQuery,
     response: z.array(BriefingSummary),
   },
   getBriefing: {
     method: "GET",
     path: "/api/v1/briefings/:date",
-    summary: "Briefing de um dia (YYYY-MM-DD) ou o mais recente (latest)",
-    params: z.object({ date: z.union([z.literal("latest"), z.iso.date()]) }),
+    summary: "Briefing de um período (YYYY-MM-DD, YYYY-Www, YYYY-MM) ou o mais recente (latest)",
+    params: BriefingDateParam,
+    query: BriefingGetQuery,
     response: Briefing,
+  },
+  radar: {
+    method: "GET",
+    path: "/api/v1/radar",
+    summary: "Radar dos últimos 7, 14 ou 30 dias com piso de confiança, MMR e memória interna",
+    query: RadarQuery,
+    response: RadarResponse,
   },
   submitStory: {
     method: "POST",
@@ -728,6 +933,12 @@ export const endpoints = {
     summary: "Fontes e saúde da coleta e da curadoria (curador)",
     response: z.array(SourceStatus),
   },
+  connectorReadiness: {
+    method: "GET",
+    path: "/api/v1/admin/connectors",
+    summary: "Prontidão dos conectores oficiais e BYOK no servidor (curador)",
+    response: z.array(ConnectorReadiness),
+  },
   getSource: {
     method: "GET",
     path: "/api/v1/admin/sources/:sourceId",
@@ -738,7 +949,7 @@ export const endpoints = {
   createSource: {
     method: "POST",
     path: "/api/v1/admin/sources",
-    summary: "Cadastrar fonte RSS/Atom (admin)",
+    summary: "Cadastrar fonte de coleta (admin)",
     body: SourceCreate,
     response: SourceDetail,
     status: 201,
@@ -746,10 +957,17 @@ export const endpoints = {
   updateSource: {
     method: "PATCH",
     path: "/api/v1/admin/sources/:sourceId",
-    summary: "Pausar/retomar e cadência (curador); nome, URL e nível (admin)",
+    summary: "Pausar/retomar e cadência (curador); nome, URL, configuração e nível (admin)",
     params: SourceParam,
     body: SourceUpdate,
     response: SourceDetail,
+  },
+  collectSourceNow: {
+    method: "POST",
+    path: "/api/v1/admin/sources/:sourceId/collect",
+    summary: "Disparar uma coleta sob demanda desta fonte (curador)",
+    params: SourceParam,
+    response: CollectNowResult,
   },
   curationQueue: {
     method: "GET",
