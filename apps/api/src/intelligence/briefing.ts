@@ -1,18 +1,35 @@
-// N-07: daily briefing, following AIHOT reports/compose.ts (MIT, see NOTICE). Items, order and sections are decided
-// by rule (one story per event, by editorial score); a model only writes the overview, and an overview that names
-// anything the items do not name is discarded — the briefing is saved without one.
+// N-07 / NX-13 / ADR-0019: daily, weekly and monthly (30-day) briefings.
+// Items, order and sections are decided by rule (one story per event, source cap, MMR diversity and absolute
+// confidence floor for period digests); the model only writes prose from the selected items, and any text naming
+// entities or numbers absent from those items is discarded by `grounded()`.
+import type { BriefingMeta } from "@optnews/contracts";
 import { representative } from "../content/stories.ts";
 import { type CallContext, callModel } from "./model.ts";
 import { PROMPT_VERSION, untrusted } from "./prompts.ts";
+import { applyConfidenceFloor, computeTopicDeltas, diversifyStories, velocityScore } from "./trends.ts";
 
-const MAX_ITEMS = 10;
+const MAX_DAILY_ITEMS = 10;
 /** Source diversity (docs/14): a prolific source cannot fill the day; its other stories stay in the feed. */
-const MAX_PER_SOURCE = 3;
+const MAX_DAILY_PER_SOURCE = 3;
 // Brazil has had no daylight saving time since 2019, so São Paulo is a fixed UTC−3.
 const SP_OFFSET_MS = 3 * 3_600_000;
 
 /** The São Paulo calendar day of an instant, as YYYY-MM-DD. */
 export const dayKey = (at: Date) => new Date(at.getTime() - SP_OFFSET_MS).toISOString().slice(0, 10);
+
+/** The São Paulo ISO week key of an instant, as YYYY-Www. */
+export function weekKey(at: Date): string {
+  const sp = new Date(at.getTime() - SP_OFFSET_MS);
+  const d = new Date(Date.UTC(sp.getUTCFullYear(), sp.getUTCMonth(), sp.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+/** The São Paulo calendar month key of an instant, as YYYY-MM. */
+export const monthKey = (at: Date) => new Date(at.getTime() - SP_OFFSET_MS).toISOString().slice(0, 7);
 
 /**
  * Whether written text names only what the items name (port of AIHOT `grounded`, adapted to Portuguese): every word
@@ -33,12 +50,85 @@ export function grounded(text: string, corpus: string): boolean {
   return figures.every((f) => known.includes(f));
 }
 
-interface Item {
+interface DailyItem {
   id: string;
+  sourceId: string | null;
+  eventId: string | null;
   headline: string;
   summary: string | null;
   topic: string | null;
   label: string | null;
+  distinctSources: number;
+}
+
+interface PeriodCandidateRow {
+  id: string;
+  sourceId: string | null;
+  eventId: string | null;
+  headline: string;
+  summary: string | null;
+  topic: string | null;
+  label: string | null;
+  editorialScore: number | null;
+  sortAt: string;
+  distinctSources: number;
+  internalActivity: number;
+}
+
+function periodBounds(
+  kind: "weekly" | "monthly",
+  key: string,
+  now: Date,
+): { start: Date; end: Date; windowDays: number } {
+  if (kind === "weekly") {
+    const match = /^(\d{4})-W(\d{2})$/.exec(key);
+    if (!match) throw new Error(`chave semanal inválida: ${key}`);
+    const year = Number(match[1]);
+    const week = Number(match[2]);
+    // ISO week 1 always contains Jan 4; compute Monday 00:00 São Paulo.
+    const jan4 = new Date(Date.UTC(year, 0, 4));
+    const jan4Day = jan4.getUTCDay() || 7;
+    const mondayUtc = new Date(Date.UTC(year, 0, 4 - (jan4Day - 1) + (week - 1) * 7));
+    const start = new Date(mondayUtc.getTime() + SP_OFFSET_MS);
+    const end = new Date(start.getTime() + 7 * 86_400_000);
+    return { start, end, windowDays: 7 };
+  }
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) throw new Error(`chave mensal inválida: ${key}`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const monthStart = new Date(Date.UTC(year, month - 1, 1) + SP_OFFSET_MS);
+  const nextMonthStart = new Date(Date.UTC(year, month, 1) + SP_OFFSET_MS);
+  // For the current month, use a rolling 30-day window ending now (or month end for past months) so early days
+  // of a month still surface the last 30 days of AI & technology news.
+  if (key === monthKey(now)) {
+    const end = now;
+    const start = new Date(end.getTime() - 30 * 86_400_000);
+    return { start, end, windowDays: 30 };
+  }
+  const days = Math.max(28, Math.round((nextMonthStart.getTime() - monthStart.getTime()) / 86_400_000));
+  return { start: monthStart, end: nextMonthStart, windowDays: Math.min(31, days) };
+}
+
+async function topicCountsInRange(
+  sql: CallContext["sql"],
+  start: Date,
+  end: Date,
+): Promise<{ counts: Map<string, number>; labels: Map<string, string> }> {
+  const rows = await sql<{ topic: string; label: string; n: number }[]>`
+    SELECT s.topics[1] AS topic, coalesce(t.label, s.topics[1]) AS label, count(*)::int AS n
+    FROM content.stories s LEFT JOIN content.topics t ON t.slug = s.topics[1]
+    WHERE s.status = 'published' AND s.topics[1] IS NOT NULL
+      AND s.sort_at >= ${start.toISOString()}::timestamptz AND s.sort_at < ${end.toISOString()}::timestamptz
+      AND ${representative(sql)}
+    GROUP BY s.topics[1], t.label`;
+  const counts = new Map<string, number>();
+  const labels = new Map<string, string>();
+  for (const r of rows) {
+    counts.set(r.topic, r.n);
+    labels.set(r.topic, r.label);
+  }
+  return { counts, labels };
 }
 
 export async function generateDailyBriefing(
@@ -49,17 +139,28 @@ export async function generateDailyBriefing(
   const { sql } = ctx;
   const [existing] = await sql`SELECT 1 FROM content.briefings WHERE kind = 'daily' AND period_key = ${key}`;
   if (existing && !options.force) return null;
-  const start = new Date(Date.parse(`${key}T00:00:00Z`) + SP_OFFSET_MS).toISOString();
-  const items = await sql<Item[]>`
-    SELECT id, headline, summary, topic, label FROM (
-      SELECT s.id, s.headline, s.summary, s.topics[1] AS topic, t.label, s.editorial_score, s.sort_at,
+  const start = new Date(Date.parse(`${key}T00:00:00Z`) + SP_OFFSET_MS);
+  const end = new Date(start.getTime() + 86_400_000);
+  const items = await sql<DailyItem[]>`
+    SELECT id, source_id, event_id, headline, summary, topic, label, distinct_sources FROM (
+      SELECT s.id, s.source_id, s.event_id, s.headline, s.summary, s.topics[1] AS topic, t.label, s.editorial_score, s.sort_at,
+        greatest(
+          1,
+          coalesce((SELECT count(DISTINCT src)::int FROM (
+            SELECT es.source_id AS src FROM content.stories es WHERE s.event_id IS NOT NULL AND es.event_id = s.event_id AND es.status = 'published' AND es.source_id IS NOT NULL
+            UNION
+            SELECT sg.source_id AS src FROM content.story_sightings sg WHERE sg.story_id = s.id
+            UNION
+            SELECT s.source_id AS src WHERE s.source_id IS NOT NULL
+          ) u), 1)
+        ) AS distinct_sources,
         row_number() OVER (PARTITION BY s.source_id ORDER BY s.editorial_score DESC NULLS LAST, s.sort_at DESC, s.id) AS rank
       FROM content.stories s LEFT JOIN content.topics t ON t.slug = s.topics[1]
-      WHERE s.status = 'published' AND s.sort_at >= ${start}::timestamptz AND s.sort_at < ${start}::timestamptz + interval '1 day'
+      WHERE s.status = 'published' AND s.sort_at >= ${start.toISOString()}::timestamptz AND s.sort_at < ${end.toISOString()}::timestamptz
         AND ${representative(sql)}
     ) ranked
-    WHERE rank <= ${MAX_PER_SOURCE}
-    ORDER BY editorial_score DESC NULLS LAST, sort_at DESC, id LIMIT ${MAX_ITEMS}`;
+    WHERE rank <= ${MAX_DAILY_PER_SOURCE}
+    ORDER BY editorial_score DESC NULLS LAST, sort_at DESC, id LIMIT ${MAX_DAILY_ITEMS}`;
   // A quiet day publishes no empty briefing.
   if (items.length === 0) return null;
 
@@ -91,11 +192,176 @@ export async function generateDailyBriefing(
   } catch (error) {
     console.error(JSON.stringify({ msg: "briefing overview failed", key, error: String(error) }));
   }
+
+  const prevStart = new Date(start.getTime() - 86_400_000);
+  const [curTopics, prevTopics] = await Promise.all([
+    topicCountsInRange(sql, start, end),
+    topicCountsInRange(sql, prevStart, start),
+  ]);
+  const allLabels = new Map([...prevTopics.labels, ...curTopics.labels]);
+  const meta: BriefingMeta = {
+    windowDays: 1,
+    confidenceFloor: "ok",
+    weakSignal: null,
+    topicDeltas: computeTopicDeltas(curTopics.counts, prevTopics.counts, allLabels, 6),
+    executiveSummary: null,
+    technicalHighlights: [],
+    distinctSources: new Set(items.map((i) => i.sourceId).filter(Boolean)).size,
+    multiSourceEvents: items.filter((i) => i.distinctSources >= 2).length,
+  };
+
   const stored = items.map((i) => ({ storyId: i.id, section: i.label ?? "Outros", topic: i.topic }));
   await sql`
-    INSERT INTO content.briefings (kind, period_key, overview, items, model_version, policy_version)
-    VALUES ('daily', ${key}, ${overview}, ${sql.json(stored)}, ${overview ? ctx.provider.name : null}, ${PROMPT_VERSION})
+    INSERT INTO content.briefings (kind, period_key, overview, items, meta, model_version, policy_version)
+    VALUES ('daily', ${key}, ${overview}, ${sql.json(stored)}, ${sql.json(meta as never)}, ${overview ? ctx.provider.name : null}, ${PROMPT_VERSION})
     ON CONFLICT (kind, period_key) DO UPDATE SET overview = EXCLUDED.overview, items = EXCLUDED.items,
-      model_version = EXCLUDED.model_version, policy_version = EXCLUDED.policy_version, generated_at = now()`;
+      meta = EXCLUDED.meta, model_version = EXCLUDED.model_version, policy_version = EXCLUDED.policy_version, generated_at = now()`;
   return { key, items: items.length, overview: overview !== null };
+}
+
+/**
+ * Generates a weekly (7-day) or monthly (30-day) intelligence briefing (NX-13 / ADR-0019):
+ * applies absolute confidence floor + honest empty state, MMR story diversity, period-over-period topic deltas,
+ * and strictly grounded executive + technical registers.
+ */
+export async function generatePeriodBriefing(
+  ctx: Omit<CallContext, "promptVersion">,
+  kind: "weekly" | "monthly",
+  key: string,
+  options: { force?: boolean; now?: Date } = {},
+): Promise<{
+  key: string;
+  kind: "weekly" | "monthly";
+  items: number;
+  outcome: "ok" | "nothing_solid";
+  overview: boolean;
+} | null> {
+  const { sql } = ctx;
+  const now = options.now ?? new Date();
+  const [existing] = await sql`SELECT 1 FROM content.briefings WHERE kind = ${kind} AND period_key = ${key}`;
+  if (existing && !options.force) return null;
+
+  const { start, end, windowDays } = periodBounds(kind, key, now);
+  const rows = await sql<PeriodCandidateRow[]>`
+    SELECT s.id, s.source_id, s.event_id, s.headline, s.summary, s.topics[1] AS topic, t.label,
+      s.editorial_score, s.sort_at,
+      greatest(
+        1,
+        coalesce((SELECT count(DISTINCT src)::int FROM (
+          SELECT es.source_id AS src FROM content.stories es WHERE s.event_id IS NOT NULL AND es.event_id = s.event_id AND es.status = 'published' AND es.source_id IS NOT NULL
+          UNION
+          SELECT sg.source_id AS src FROM content.story_sightings sg WHERE sg.story_id = s.id
+          UNION
+          SELECT s.source_id AS src WHERE s.source_id IS NOT NULL
+        ) u), 1)
+      ) AS distinct_sources,
+      (
+        (SELECT count(*)::int FROM community.comments c WHERE c.target_type = 'story' AND c.target_id = s.id AND c.status = 'visible') +
+        (SELECT count(*)::int FROM meetups.proposals p WHERE p.origin_story_id = s.id) +
+        (SELECT count(DISTINCT l.from_id)::int FROM knowledge.links l WHERE l.to_type = 'story' AND l.to_id = s.id)
+      ) AS internal_activity
+    FROM content.stories s LEFT JOIN content.topics t ON t.slug = s.topics[1]
+    WHERE s.status = 'published'
+      AND s.sort_at >= ${start.toISOString()}::timestamptz AND s.sort_at < ${end.toISOString()}::timestamptz
+      AND ${representative(sql)}
+    ORDER BY s.editorial_score DESC NULLS LAST, s.sort_at DESC, s.id
+    LIMIT 120`;
+
+  if (rows.length === 0) return null;
+
+  const scored = rows.map((r) => ({
+    ...r,
+    inWindow: true,
+    velocity: velocityScore(r, end.getTime()),
+  }));
+
+  const floored = applyConfidenceFloor(scored);
+  const prevStart = new Date(start.getTime() - (end.getTime() - start.getTime()));
+  const [curTopics, prevTopics] = await Promise.all([
+    topicCountsInRange(sql, start, end),
+    topicCountsInRange(sql, prevStart, start),
+  ]);
+  const allLabels = new Map([...prevTopics.labels, ...curTopics.labels]);
+  const topicDeltas = computeTopicDeltas(curTopics.counts, prevTopics.counts, allLabels, 8);
+
+  if (floored.outcome === "nothing_solid") {
+    const meta: BriefingMeta = {
+      windowDays,
+      confidenceFloor: "nothing_solid",
+      weakSignal: floored.weakSignal,
+      topicDeltas,
+      executiveSummary: null,
+      technicalHighlights: [],
+      distinctSources: new Set(rows.map((r) => r.sourceId).filter(Boolean)).size,
+      multiSourceEvents: 0,
+    };
+    await sql`
+      INSERT INTO content.briefings (kind, period_key, overview, items, meta, model_version, policy_version)
+      VALUES (${kind}, ${key}, NULL, ${sql.json([])}, ${sql.json(meta as never)}, NULL, ${PROMPT_VERSION})
+      ON CONFLICT (kind, period_key) DO UPDATE SET overview = NULL, items = EXCLUDED.items,
+        meta = EXCLUDED.meta, model_version = NULL, policy_version = EXCLUDED.policy_version, generated_at = now()`;
+    return { key, kind, items: 0, outcome: "nothing_solid", overview: false };
+  }
+
+  const items = diversifyStories(floored.solid, {
+    limit: kind === "weekly" ? 15 : 20,
+    maxPerSource: kind === "weekly" ? 4 : 5,
+    storyCap: 2,
+  });
+
+  const sections = [...new Set(items.map((i) => i.label ?? "Outros"))];
+  const user = [
+    `Período: ${kind === "weekly" ? "últimos 7 dias" : "últimos 30 dias"} (${key})`,
+    ...sections.map((label) =>
+      [
+        `[${label}]`,
+        untrusted(
+          items
+            .filter((i) => (i.label ?? "Outros") === label)
+            .map((i) => `- ${i.headline} | ${(i.summary ?? "").slice(0, 160)}`)
+            .join("\n"),
+        ),
+      ].join("\n"),
+    ),
+  ].join("\n");
+
+  const corpus = items.map((i) => `${i.headline} ${i.summary ?? ""}`).join("\n");
+  let overview: string | null = null;
+  let executiveSummary: string | null = null;
+  let technicalHighlights: string[] = [];
+
+  try {
+    const written = await callModel(
+      { ...ctx, promptVersion: PROMPT_VERSION },
+      `briefing:${kind}:${key}`,
+      "period_briefing",
+      user,
+    );
+    overview = grounded(written.overview, corpus) ? written.overview.trim() : null;
+    executiveSummary = grounded(written.executiveSummary, corpus) ? written.executiveSummary.trim() : null;
+    technicalHighlights = written.technicalHighlights
+      .map((h) => h.trim())
+      .filter((h) => h.length > 0 && grounded(h, corpus));
+  } catch (error) {
+    console.error(JSON.stringify({ msg: "period briefing synthesis failed", kind, key, error: String(error) }));
+  }
+
+  const meta: BriefingMeta = {
+    windowDays,
+    confidenceFloor: "ok",
+    weakSignal: null,
+    topicDeltas,
+    executiveSummary,
+    technicalHighlights,
+    distinctSources: new Set(items.map((i) => i.sourceId).filter(Boolean)).size,
+    multiSourceEvents: items.filter((i) => i.distinctSources >= 2).length,
+  };
+  const stored = items.map((i) => ({ storyId: i.id, section: i.label ?? "Outros", topic: i.topic }));
+  const usedModel = overview || executiveSummary || technicalHighlights.length > 0;
+  await sql`
+    INSERT INTO content.briefings (kind, period_key, overview, items, meta, model_version, policy_version)
+    VALUES (${kind}, ${key}, ${overview}, ${sql.json(stored)}, ${sql.json(meta as never)}, ${usedModel ? ctx.provider.name : null}, ${PROMPT_VERSION})
+    ON CONFLICT (kind, period_key) DO UPDATE SET overview = EXCLUDED.overview, items = EXCLUDED.items,
+      meta = EXCLUDED.meta, model_version = EXCLUDED.model_version, policy_version = EXCLUDED.policy_version, generated_at = now()`;
+  return { key, kind, items: items.length, outcome: "ok", overview: overview !== null };
 }

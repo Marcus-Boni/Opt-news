@@ -1,6 +1,6 @@
 // Outbound fetch for collectors. Same guarantees as AIHOT's lib/http-fetch.ts (MIT, see NOTICE): the address checked
 // is the one actually dialled (DNS lookup inside the connection, so rebinding cannot swap it), every redirect hop is
-// checked again, and one deadline and one size budget cover the whole chain.
+// checked again, credentials are stripped on cross-origin redirects, and one deadline and size budget cover the chain.
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import http from "node:http";
 import https from "node:https";
@@ -8,6 +8,7 @@ import { isIP } from "node:net";
 import { pipeline, type Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { isBlockedAddress } from "../content/url-guard.ts";
+import { FetchHttpError, parseRetryAfter } from "./health.ts";
 
 export interface FetchOptions {
   /** Hostnames allowed to resolve to private addresses (local fake feeds in dev/test only). */
@@ -18,8 +19,10 @@ export interface FetchOptions {
   /** Replayed validators of the last full response (conditional GET). */
   etag?: string | null;
   lastModified?: string | null;
-  /** What the caller expects: a feed (default) or an article page. */
-  accept?: "feed" | "html";
+  /** What the caller expects: a feed (default), HTML page or JSON API payload. */
+  accept?: "feed" | "html" | "json";
+  /** Extra outbound headers (e.g. API bearer/key from server env). Stripped on cross-origin redirects. */
+  headers?: Record<string, string>;
 }
 
 export type FetchResult =
@@ -29,7 +32,19 @@ export type FetchResult =
 const ACCEPT = {
   feed: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
   html: "text/html, application/xhtml+xml;q=0.9, */*;q=0.1",
+  json: "application/json, application/vnd.github+json;q=0.9, */*;q=0.1",
 };
+
+/** Sensitive auth headers that must never cross an origin boundary on 3xx redirects. */
+const CROSS_ORIGIN_AUTH_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "x-access-token",
+  "x-api-key",
+  "x-csrf-token",
+  "x-goog-api-key",
+  "x-subscription-token",
+]);
 
 export class FetchBlocked extends Error {
   override name = "FetchBlocked";
@@ -62,11 +77,17 @@ function get(
     const req = client.get(url, {
       signal,
       lookup: guardedLookup(allowed) as never,
-      headers: { "user-agent": "OptNews-Collector/0.1 (+interno)", ...headers },
+      headers: { "user-agent": "OptNews-Collector/0.2 (+interno)", ...headers },
     });
     req.on("response", resolve);
     req.on("error", reject);
   });
+}
+
+function stripCrossOriginAuth(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !CROSS_ORIGIN_AUTH_HEADERS.has(name.toLowerCase())),
+  );
 }
 
 export async function guardedFetchText(raw: string, opts: FetchOptions = {}): Promise<string> {
@@ -80,6 +101,9 @@ export async function guardedFetch(raw: string, opts: FetchOptions = {}): Promis
   const { privateHosts = [], timeoutMs = 30_000, maxBytes = 2 * 1024 * 1024, maxRedirects = 5 } = opts;
   const signal = AbortSignal.timeout(timeoutMs);
   let url = new URL(raw);
+  const initialOrigin = url.origin;
+  let extraHeaders: Record<string, string> = { ...(opts.headers ?? {}) };
+
   for (let hop = 0; ; hop++) {
     if (url.protocol !== "https:" && url.protocol !== "http:")
       throw new FetchBlocked(`protocolo não permitido: ${url.protocol}`);
@@ -88,7 +112,10 @@ export async function guardedFetch(raw: string, opts: FetchOptions = {}): Promis
     const allowed = privateHosts.includes(host);
     // An IP literal never goes through DNS, so the lookup guard would not see it.
     if (isIP(host) && isBlockedAddress(host) && !allowed) throw new FetchBlocked(`endereço interno: ${host}`);
-    const headers: Record<string, string> = { accept: ACCEPT[opts.accept ?? "feed"] };
+    const headers: Record<string, string> = {
+      accept: ACCEPT[opts.accept ?? "feed"],
+      ...extraHeaders,
+    };
     if (opts.etag) headers["if-none-match"] = opts.etag;
     if (opts.lastModified) headers["if-modified-since"] = opts.lastModified;
     const res = await get(url, allowed, signal, headers);
@@ -96,7 +123,9 @@ export async function guardedFetch(raw: string, opts: FetchOptions = {}): Promis
     if (status >= 300 && status < 400 && res.headers.location) {
       res.resume();
       if (hop >= maxRedirects) throw new Error("redirecionamentos demais");
-      url = new URL(res.headers.location, url);
+      const nextUrl = new URL(res.headers.location, url);
+      if (nextUrl.origin !== initialOrigin) extraHeaders = stripCrossOriginAuth(extraHeaders);
+      url = nextUrl;
       continue;
     }
     if (status === 304 && (opts.etag || opts.lastModified)) {
@@ -105,7 +134,8 @@ export async function guardedFetch(raw: string, opts: FetchOptions = {}): Promis
     }
     if (status !== 200) {
       res.resume();
-      throw new Error(`resposta ${status} de ${url.host}`);
+      const retryAfterMs = status === 429 || status === 503 ? parseRetryAfter(res.headers) : null;
+      throw new FetchHttpError(`resposta ${status} de ${url.host}`, status, retryAfterMs);
     }
     // We never ask for compression, but some feeds (Google DeepMind) send gzip anyway. The size budget counts the
     // decompressed bytes, so a small compressed bomb cannot blow past it.

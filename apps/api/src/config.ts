@@ -45,6 +45,17 @@ const Env = z.object({
    * policy (Q-02) allows third-party text to reach the AI provider.
    */
   ARTICLE_READING: z.stringbool().default(false),
+  /** Optional BYOK/official API credentials & base URLs for multi-source connectors (ADR-0019). Secrets stay in env only. */
+  X_BEARER_TOKEN: z.string().min(1).optional(),
+  X_API_BASE_URL: z.url().default("https://api.x.com"),
+  GITHUB_TOKEN: z.string().min(1).optional(),
+  GITHUB_API_BASE_URL: z.url().default("https://api.github.com"),
+  SCRAPECREATORS_API_KEY: z.string().min(1).optional(),
+  SCRAPECREATORS_BASE_URL: z.url().default("https://api.scrapecreators.com"),
+  HN_API_BASE_URL: z.url().default("https://hn.algolia.com"),
+  ARXIV_API_BASE_URL: z.url().default("https://export.arxiv.org"),
+  REDDIT_BASE_URL: z.url().default("https://www.reddit.com"),
+  YOUTUBE_BASE_URL: z.url().default("https://www.youtube.com"),
 });
 
 export type Config = z.infer<typeof Env>;
@@ -80,6 +91,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (config.MODEL_PROVIDER === "foundry" && (!config.FOUNDRY_ENDPOINT || !config.FOUNDRY_DEPLOYMENT)) {
     throw new Error("MODEL_PROVIDER=foundry exige FOUNDRY_ENDPOINT e FOUNDRY_DEPLOYMENT");
+  }
+  if (config.NODE_ENV === "production") {
+    for (const [name, value] of [
+      ["X_API_BASE_URL", config.X_API_BASE_URL],
+      ["GITHUB_API_BASE_URL", config.GITHUB_API_BASE_URL],
+      ["SCRAPECREATORS_BASE_URL", config.SCRAPECREATORS_BASE_URL],
+      ["HN_API_BASE_URL", config.HN_API_BASE_URL],
+      ["ARXIV_API_BASE_URL", config.ARXIV_API_BASE_URL],
+      ["REDDIT_BASE_URL", config.REDDIT_BASE_URL],
+      ["YOUTUBE_BASE_URL", config.YOUTUBE_BASE_URL],
+    ] as const) {
+      if (!value.startsWith("https://")) throw new Error(`${name} precisa ser https em produção`);
+    }
   }
   return config;
 }

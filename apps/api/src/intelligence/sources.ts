@@ -1,12 +1,31 @@
 // N-01: curators see source health and failures, pause/resume sources and change their cadence; admins register
-// sources and change name, feed URL and tier (docs/09 RBAC: "Gerir fontes" partial for curators). Every change is
-// audited with before/after. A source is never deleted: pausing keeps its items and stories traceable.
-import type { BodyOut, endpoints } from "@optnews/contracts";
-import type { Db } from "../db/index.ts";
+// sources and change name, feed URL, connector config and tier (docs/09 RBAC). Every change is audited with
+// before/after. A source is never deleted: pausing keeps its items and stories traceable.
+import {
+  type BodyOut,
+  type CollectNowResult,
+  type ConnectorReadiness,
+  type CreatableSourceKind,
+  type endpoints,
+  SourceConfig,
+  type SourceHealthState,
+  type SourceKind,
+} from "@optnews/contracts";
+import type { Config } from "../config.ts";
+import type { Db, Sql } from "../db/index.ts";
+import { assertPublicUrl, type Lookup } from "../content/url-guard.ts";
 import { conflict, invalid, notFound } from "../http/problem.ts";
 import { type Actor, authorize } from "../identity/policy.ts";
 import { audit } from "../ops/record.ts";
-import { assertPublicUrl, type Lookup } from "../content/url-guard.ts";
+import {
+  type ConnectorBases,
+  type ConnectorRuntime,
+  DEFAULT_CONNECTOR_BASES,
+  resolveConnectorUrl,
+} from "./connectors.ts";
+import { guardedFetch } from "./fetch.ts";
+import { heuristicProvider } from "./model.ts";
+import { collectSource } from "./pipeline.ts";
 import { thresholdsFor } from "./prompts.ts";
 
 type Tier = "T1" | "T1_5" | "T2";
@@ -15,12 +34,15 @@ interface Row {
   id: string;
   name: string;
   tier: Tier;
-  kind: "rss" | "web_list" | "submission";
+  kind: SourceKind;
   active: boolean;
   feedUrl: string;
   linkPrefix: string | null;
   intervalMinutes: number;
   licensePolicy: "summary_link";
+  healthState: SourceHealthState;
+  retryAfterAt: string | null;
+  config: unknown;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
   lastError: string | null;
@@ -40,6 +62,7 @@ const count = (db: Db, status: string) =>
 
 const SELECT = (db: Db) => db`
   SELECT s.id, s.name, s.tier, s.kind, s.active, s.feed_url, s.link_prefix, s.interval_minutes, s.license_policy,
+    s.health_state, s.retry_after_at, s.config,
     s.last_attempt_at, s.last_success_at, s.last_error,
     ${count(db, "discovered")} AS pending, ${count(db, "selected")} AS selected, ${count(db, "not_selected")} AS not_selected,
     ${count(db, "rejected")} AS rejected, ${count(db, "archived")} AS archived, ${count(db, "failed")} AS failed,
@@ -70,9 +93,11 @@ export async function activity(db: Db, actor: Actor) {
 }
 
 /** The gate shown is the one the active model is held to. */
-function view({ pending, selected, notSelected, rejected, archived, failed, ...s }: Row, model: string) {
+function view({ pending, selected, notSelected, rejected, archived, failed, config, ...s }: Row, model: string) {
+  const parsed = SourceConfig.safeParse(config ?? {});
   return {
     ...s,
+    config: parsed.success ? parsed.data : {},
     threshold: thresholdsFor(model)[s.tier],
     items: { pending, selected, notSelected, rejected, archived, failed },
   };
@@ -120,6 +145,8 @@ export interface SourceDeps {
   lookup?: Lookup;
   /** Name of the active model provider, whose selection gates the views show. */
   model: string;
+  /** Base URLs for typed connectors when deriving canonical feed URLs. */
+  connectorBases?: ConnectorBases;
 }
 
 /** Feed URLs pass the same guard as submitted links, except the dev-only private hosts. */
@@ -151,11 +178,29 @@ function checkedPrefix(raw: string | undefined, listing: string): string {
 const slug = (name: string) =>
   name
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 48);
+
+function deriveFeedUrl(
+  kind: BodyOut<typeof endpoints.createSource>["kind"],
+  explicitUrl: string | undefined,
+  config: SourceConfig,
+  deps: SourceDeps,
+): string {
+  if (kind === "rss" || kind === "web_list") {
+    if (!explicitUrl) throw invalid("Informe o endereço do feed ou da listagem.");
+    return explicitUrl;
+  }
+  try {
+    const derived = resolveConnectorUrl(kind, config, deps.connectorBases ?? DEFAULT_CONNECTOR_BASES);
+    return explicitUrl ?? derived;
+  } catch (error) {
+    throw invalid(error instanceof Error ? error.message : "Configuração do conector inválida.");
+  }
+}
 
 export async function createSource(
   db: Db,
@@ -165,15 +210,17 @@ export async function createSource(
   requestId: string,
 ) {
   authorize(actor, "administer");
-  const feedUrl = await checkedFeedUrl(input.feedUrl, deps);
+  const config = SourceConfig.parse(input.config ?? {});
+  const rawUrl = deriveFeedUrl(input.kind, input.feedUrl, config, deps);
+  const feedUrl = await checkedFeedUrl(rawUrl, deps);
   const linkPrefix = input.kind === "web_list" ? checkedPrefix(input.linkPrefix, feedUrl) : null;
   const id = input.id ?? slug(input.name);
   if (id.length < 2) throw conflict("Não foi possível derivar um identificador do nome; informe um id.");
   const [sameUrl] = await db<{ id: string }[]>`SELECT id FROM content.sources WHERE feed_url = ${feedUrl}`;
   if (sameUrl) throw conflict(`Este feed já está cadastrado como "${sameUrl.id}".`);
   const inserted = await db`
-    INSERT INTO content.sources (id, name, kind, feed_url, link_prefix, tier, interval_minutes)
-    VALUES (${id}, ${input.name}, ${input.kind}, ${feedUrl}, ${linkPrefix}, ${input.tier}, ${input.intervalMinutes})
+    INSERT INTO content.sources (id, name, kind, feed_url, link_prefix, tier, interval_minutes, config)
+    VALUES (${id}, ${input.name}, ${input.kind}, ${feedUrl}, ${linkPrefix}, ${input.tier}, ${input.intervalMinutes}, ${db.json(config as never)})
     ON CONFLICT (id) DO NOTHING RETURNING id`;
   if (inserted.length === 0) throw conflict(`Já existe uma fonte com o identificador "${id}".`);
   await audit(db, {
@@ -189,6 +236,7 @@ export async function createSource(
         linkPrefix,
         tier: input.tier,
         intervalMinutes: input.intervalMinutes,
+        config,
       },
     },
     requestId,
@@ -209,7 +257,8 @@ export async function updateSource(
     input.name !== undefined ||
     input.feedUrl !== undefined ||
     input.linkPrefix !== undefined ||
-    input.tier !== undefined
+    input.tier !== undefined ||
+    input.config !== undefined
   ) {
     authorize(actor, "administer");
   }
@@ -222,11 +271,23 @@ export async function updateSource(
       tier: Tier;
       active: boolean;
       intervalMinutes: number;
+      config: unknown;
     }[]
-  >`SELECT kind, name, feed_url, link_prefix, tier, active, interval_minutes FROM content.sources WHERE id = ${id} FOR UPDATE`;
+  >`SELECT kind, name, feed_url, link_prefix, tier, active, interval_minutes, config FROM content.sources WHERE id = ${id} FOR UPDATE`;
   if (!current) throw notFound();
-  const { kind, ...before } = current;
-  const feedUrl = input.feedUrl === undefined ? before.feedUrl : await checkedFeedUrl(input.feedUrl, deps);
+  const prevConfigParsed = SourceConfig.safeParse(current.config ?? {});
+  const prevConfig = prevConfigParsed.success ? prevConfigParsed.data : {};
+  const nextConfig = input.config === undefined ? prevConfig : SourceConfig.parse(input.config);
+  const { kind, config: _, ...beforeBase } = current;
+  const before = { ...beforeBase, config: prevConfig };
+
+  let feedUrl = before.feedUrl;
+  if (input.feedUrl !== undefined) {
+    feedUrl = await checkedFeedUrl(input.feedUrl, deps);
+  } else if (input.config !== undefined && kind !== "rss" && kind !== "web_list" && kind !== "submission") {
+    feedUrl = await checkedFeedUrl(deriveFeedUrl(kind, undefined, nextConfig, deps), deps);
+  }
+
   if (feedUrl !== before.feedUrl) {
     const [other] = await db<
       { id: string }[]
@@ -245,21 +306,25 @@ export async function updateSource(
     tier: input.tier ?? before.tier,
     active: input.active ?? before.active,
     intervalMinutes: input.intervalMinutes ?? before.intervalMinutes,
+    config: nextConfig,
   };
   const changed = Object.fromEntries(
-    Object.entries(after).filter(([k, v]) => v !== before[k as keyof typeof before]),
+    Object.entries(after).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k as keyof typeof before])),
   ) as Partial<typeof after>;
   if (Object.keys(changed).length > 0) {
-    // A new feed URL or a resumed source is collected on the next worker run instead of waiting a full interval.
-    const collectSoon = changed.feedUrl !== undefined || changed.active === true;
+    // A new feed URL, config or resumed source collects on the next worker run and clears stale cooldowns.
+    const collectSoon = changed.feedUrl !== undefined || changed.active === true || changed.config !== undefined;
+    const resetErrors = changed.feedUrl !== undefined || changed.config !== undefined;
     await db`
       UPDATE content.sources SET name = ${after.name}, feed_url = ${after.feedUrl}, link_prefix = ${after.linkPrefix},
-        tier = ${after.tier},
-        active = ${after.active}, interval_minutes = ${after.intervalMinutes},
+        tier = ${after.tier}, active = ${after.active}, interval_minutes = ${after.intervalMinutes},
+        config = ${db.json(after.config as never)},
         last_attempt_at = CASE WHEN ${collectSoon} THEN NULL ELSE last_attempt_at END,
-        last_error = CASE WHEN ${changed.feedUrl !== undefined} THEN NULL ELSE last_error END,
-        etag = CASE WHEN ${changed.feedUrl !== undefined} THEN NULL ELSE etag END,
-        last_modified = CASE WHEN ${changed.feedUrl !== undefined} THEN NULL ELSE last_modified END
+        retry_after_at = CASE WHEN ${collectSoon} THEN NULL ELSE retry_after_at END,
+        last_error = CASE WHEN ${resetErrors} THEN NULL ELSE last_error END,
+        health_state = CASE WHEN ${resetErrors} THEN 'idle' ELSE health_state END,
+        etag = CASE WHEN ${resetErrors} THEN NULL ELSE etag END,
+        last_modified = CASE WHEN ${resetErrors} THEN NULL ELSE last_modified END
       WHERE id = ${id}`;
     const old = Object.fromEntries(Object.keys(changed).map((k) => [k, before[k as keyof typeof before]]));
     await audit(db, {
@@ -277,4 +342,199 @@ export async function updateSource(
     });
   }
   return getSource(db, actor, id, deps.model);
+}
+
+/** Reports which connectors are ready on this server (booleans only; never leaks secret values). */
+export function connectorReadiness(actor: Actor, config: Config): ConnectorReadiness[] {
+  authorize(actor, "moderate");
+  return [
+    {
+      kind: "rss",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "Feeds RSS 2.0 e Atom oficiais de blogs, newsletters e perfis públicos (incl. Bluesky RSS).",
+    },
+    {
+      kind: "web_list",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "Páginas de listagem sem feed (ex.: Anthropic/Claude), lendo só metadados de prévia.",
+    },
+    {
+      kind: "hackernews",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "Algolia HN Search API oficial, com filtro de janela (até 30d) e pontos mínimos.",
+    },
+    {
+      kind: "arxiv",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "API Atom oficial do arXiv com filtro submittedDate aplicado antes de max_results.",
+    },
+    {
+      kind: "github_releases",
+      configured: true,
+      requiresKey: false,
+      envVar: "GITHUB_TOKEN",
+      mode: "official_free",
+      note: config.GITHUB_TOKEN
+        ? "GitHub REST API autenticada com GITHUB_TOKEN (5.000 req/h)."
+        : "GitHub REST API pública (60 req/h). Configure GITHUB_TOKEN para ampliar o limite.",
+    },
+    {
+      kind: "reddit",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "Feed RSS oficial do Reddit por subreddit ou busca, sem cookies nem sessão pessoal.",
+    },
+    {
+      kind: "youtube",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "Feed Atom oficial por canal (título, descrição curta e link; nunca baixa transcrições).",
+    },
+    {
+      kind: "x_api",
+      configured: Boolean(config.X_BEARER_TOKEN),
+      requiresKey: true,
+      envVar: "X_BEARER_TOKEN",
+      mode: "official_byok",
+      note: config.X_BEARER_TOKEN
+        ? "X API v2 oficial ativa via X_BEARER_TOKEN."
+        : "Defina X_BEARER_TOKEN no servidor para ativar busca oficial no X (nunca usa cookies).",
+    },
+    {
+      kind: "scrapecreators",
+      configured: Boolean(config.SCRAPECREATORS_API_KEY),
+      requiresKey: true,
+      envVar: "SCRAPECREATORS_API_KEY",
+      mode: "partner_byok",
+      note: config.SCRAPECREATORS_API_KEY
+        ? "ScrapeCreators BYOK ativo para TikTok, Instagram e LinkedIn (summary + link)."
+        : "Defina SCRAPECREATORS_API_KEY no servidor para ativar TikTok, Instagram e LinkedIn.",
+    },
+  ];
+}
+
+/**
+ * Triggers one on-demand collection pass for a single source (collection only, zero LLM cost).
+ * Respects SSRF guard, Retry-After cooldowns, and writes an audit event.
+ */
+export async function collectSourceNow(
+  sql: Sql,
+  actor: Actor,
+  id: string,
+  deps: SourceDeps & { connectors: ConnectorRuntime; language: string },
+  requestId: string,
+): Promise<CollectNowResult> {
+  authorize(actor, "moderate");
+  const [source] = await sql<
+    {
+      id: string;
+      name: string;
+      kind: SourceKind;
+      feedUrl: string;
+      linkPrefix: string | null;
+      tier: Tier;
+      etag: string | null;
+      lastModified: string | null;
+      config: unknown;
+      retryAfterAt: string | null;
+    }[]
+  >`SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified, config, retry_after_at
+    FROM content.sources WHERE id = ${id}`;
+  if (!source) throw notFound();
+  if (source.kind === "submission") throw invalid("Indicações da comunidade não têm feed para coleta.");
+
+  if (source.retryAfterAt && new Date(source.retryAfterAt).getTime() > Date.now()) {
+    return {
+      sourceId: source.id,
+      healthState: "rate_limited",
+      added: 0,
+      changed: 0,
+      sightings: 0,
+      archived: 0,
+      duplicates: 0,
+      notModified: false,
+      error: "Fonte em espera após HTTP 429 (respeitando Retry-After).",
+      retryAfterAt: source.retryAfterAt,
+    };
+  }
+
+  const parsedConfig = SourceConfig.safeParse(source.config ?? {});
+  const fetchPage = async (url: string) => {
+    const res = await guardedFetch(url, {
+      privateHosts: deps.privateHosts,
+      accept: "html",
+      maxBytes: 4 * 1024 * 1024,
+    });
+    return res.notModified ? "" : res.body;
+  };
+
+  const report = await collectSource(
+    {
+      sql,
+      fetchFeed: (url, validators) => guardedFetch(url, { privateHosts: deps.privateHosts, ...validators }),
+      fetchPage,
+      model: { provider: heuristicProvider, dailyLimit: 0 },
+      language: deps.language,
+      connectors: deps.connectors,
+    },
+    {
+      id: source.id,
+      name: source.name,
+      kind: source.kind as CreatableSourceKind,
+      feedUrl: source.feedUrl,
+      linkPrefix: source.linkPrefix,
+      tier: source.tier,
+      etag: source.etag,
+      lastModified: source.lastModified,
+      config: parsedConfig.success ? parsedConfig.data : {},
+    },
+  );
+
+  const [after] = await sql<{ retryAfterAt: string | null }[]>`
+    SELECT retry_after_at FROM content.sources WHERE id = ${id}`;
+
+  await audit(sql, {
+    actorId: actor.id,
+    action: "content.source.collected_manual",
+    targetType: "source",
+    targetId: id,
+    detail: {
+      healthState: report.healthState,
+      added: report.added,
+      changed: report.changed,
+      sightings: report.sightings,
+      notModified: report.notModified,
+      error: report.error,
+    },
+    requestId,
+  });
+
+  return {
+    sourceId: report.sourceId,
+    healthState: report.healthState,
+    added: report.added,
+    changed: report.changed,
+    sightings: report.sightings,
+    archived: report.archived,
+    duplicates: report.duplicates,
+    notModified: report.notModified,
+    error: report.error,
+    retryAfterAt: after?.retryAfterAt ?? null,
+  };
 }

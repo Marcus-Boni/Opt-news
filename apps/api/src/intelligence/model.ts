@@ -5,9 +5,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Sql } from "../db/index.ts";
-import { BRIEFING, GROUP, PREFILTER, SCORE, WRITE } from "./prompts.ts";
+import { BRIEFING, GROUP, PERIOD_BRIEFING, PREFILTER, SCORE, WRITE } from "./prompts.ts";
 
-export type Task = "prefilter" | "score_a" | "score_b" | "write" | "group" | "briefing";
+export type Task = "prefilter" | "score_a" | "score_b" | "write" | "group" | "briefing" | "period_briefing";
 
 export const RELATIONS = ["SAME_OCCURRENCE", "SAME_STORY", "UNRELATED", "ROUNDUP"] as const;
 
@@ -33,6 +33,11 @@ export const OUTPUTS = {
       .max(10),
   }),
   briefing: z.strictObject({ overview: z.string().min(20).max(700) }),
+  period_briefing: z.strictObject({
+    overview: z.string().min(20).max(700),
+    executiveSummary: z.string().min(20).max(600),
+    technicalHighlights: z.array(z.string().min(10).max(240)).max(5),
+  }),
 } as const;
 
 export const SYSTEM: Record<Task, string> = {
@@ -42,6 +47,7 @@ export const SYSTEM: Record<Task, string> = {
   write: WRITE,
   group: GROUP,
   briefing: BRIEFING,
+  period_briefing: PERIOD_BRIEFING,
 };
 
 export interface ModelProvider {
@@ -137,6 +143,7 @@ export const heuristicProvider: ModelProvider = {
         })),
       };
     if (task === "briefing") return { overview: briefingFromHeadlines(user) };
+    if (task === "period_briefing") return periodBriefingFromHeadlines(user);
     return {
       headline: title.slice(0, 120) || "Sem título",
       summary: (excerpt.length >= 20 ? excerpt : `${title}. Resumo simulado, sem chamada a provedor.`).slice(0, 600),
@@ -150,4 +157,19 @@ export const heuristicProvider: ModelProvider = {
 export function briefingFromHeadlines(user: string): string {
   const heads = [...user.matchAll(/^- (.+?) \|/gm)].map((m) => m[1]).slice(0, 2);
   return `Destaques do dia: ${heads.join("; ")}.`.slice(0, 600);
+}
+
+/** Deterministic weekly/monthly synthesis from listed headlines: grounded by construction. */
+export function periodBriefingFromHeadlines(user: string): {
+  overview: string;
+  executiveSummary: string;
+  technicalHighlights: string[];
+} {
+  const heads = [...user.matchAll(/^- (.+?) \|/gm)].map((m) => m[1]).filter((h): h is string => Boolean(h));
+  const top = heads.slice(0, 3);
+  return {
+    overview: `Destaques do período: ${top.join("; ")}.`.slice(0, 650),
+    executiveSummary: `Principais movimentos observados no período: ${top.slice(0, 2).join("; ")}.`.slice(0, 550),
+    technicalHighlights: top.slice(0, 3).map((h) => h.slice(0, 200)),
+  };
 }

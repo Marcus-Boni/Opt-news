@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { Config } from "./config.ts";
 import { listComments, createComment, editComment, moderateComment, recentDiscussions } from "./community/comments.ts";
 import { getBriefing, listBriefings } from "./content/briefings.ts";
+import { getRadar } from "./content/radar.ts";
 import { getEvent, getStory, listStories, submitUrl } from "./content/stories.ts";
 import type { Lookup } from "./content/url-guard.ts";
 import type { Sql } from "./db/index.ts";
@@ -12,7 +13,7 @@ import { notFound } from "./http/problem.ts";
 import { route } from "./http/route.ts";
 import { authorize, capabilities } from "./identity/policy.ts";
 import { registerEntra } from "./identity/entra.ts";
-import { registerCron } from "./intelligence/scheduled.ts";
+import { connectorRuntime, registerCron } from "./intelligence/scheduled.ts";
 import { openSession, revokeSession, SESSION_COOKIE, setSessionCookie } from "./identity/session.ts";
 import { createInsight, getInsight, listInsights } from "./knowledge/insights.ts";
 import { createProposal, decide, listProposals, vote } from "./meetups/proposals.ts";
@@ -20,7 +21,15 @@ import { addArtifact, createMeetup, getMeetup, listMeetups, updateMeetup } from 
 import { calibration, curationQueue, decideReview, forceItem, labelItem } from "./intelligence/curation.ts";
 import { foundryName } from "./intelligence/foundry.ts";
 import { heuristicProvider } from "./intelligence/model.ts";
-import { activity, createSource, getSource, listSources, updateSource } from "./intelligence/sources.ts";
+import {
+  activity,
+  collectSourceNow,
+  connectorReadiness,
+  createSource,
+  getSource,
+  listSources,
+  updateSource,
+} from "./intelligence/sources.ts";
 import { search } from "./search.ts";
 
 /** Synthetic personas exist only in the dev tenant; no real employee is ever listed here. */
@@ -99,8 +108,11 @@ export function registerRoutes(app: FastifyInstance, { sql, config, lookup, entr
   route(app, sql, endpoints.listStories, async ({ actor, query }) => listStories(sql, actor, query));
   route(app, sql, endpoints.getStory, async ({ actor, params }) => getStory(sql, actor, params.id));
   route(app, sql, endpoints.getEvent, async ({ actor, params }) => getEvent(sql, actor, params.id));
-  route(app, sql, endpoints.listBriefings, async () => listBriefings(sql));
-  route(app, sql, endpoints.getBriefing, async ({ actor, params }) => getBriefing(sql, actor, params.date));
+  route(app, sql, endpoints.listBriefings, async ({ query }) => listBriefings(sql, query.kind));
+  route(app, sql, endpoints.getBriefing, async ({ actor, params, query }) =>
+    getBriefing(sql, actor, params.date, query.kind),
+  );
+  route(app, sql, endpoints.radar, async ({ actor, query }) => getRadar(sql, actor, query));
   route(
     app,
     sql,
@@ -169,8 +181,15 @@ export function registerRoutes(app: FastifyInstance, { sql, config, lookup, entr
 
   const model =
     config.MODEL_PROVIDER === "foundry" ? foundryName(config.FOUNDRY_DEPLOYMENT ?? "") : heuristicProvider.name;
-  const sourceDeps = { privateHosts: config.INGEST_PRIVATE_HOSTS, lookup, model };
+  const runtime = connectorRuntime(config);
+  const sourceDeps = {
+    privateHosts: config.INGEST_PRIVATE_HOSTS,
+    lookup,
+    model,
+    connectorBases: runtime.bases,
+  };
   route(app, sql, endpoints.sourceStatus, async ({ actor }) => listSources(sql, actor, model));
+  route(app, sql, endpoints.connectorReadiness, async ({ actor }) => connectorReadiness(actor, config));
   route(app, sql, endpoints.activity, async ({ actor }) => activity(sql, actor));
   route(app, sql, endpoints.getSource, async ({ actor, params }) => getSource(sql, actor, params.sourceId, model));
   route(app, sql, endpoints.createSource, async ({ actor, body, req }) =>
@@ -178,6 +197,15 @@ export function registerRoutes(app: FastifyInstance, { sql, config, lookup, entr
   );
   route(app, sql, endpoints.updateSource, async ({ actor, params, body, req }) =>
     sql.begin((tx) => updateSource(tx, actor, params.sourceId, body, sourceDeps, req.id)),
+  );
+  route(app, sql, endpoints.collectSourceNow, async ({ actor, params, req }) =>
+    collectSourceNow(
+      sql,
+      actor,
+      params.sourceId,
+      { ...sourceDeps, connectors: runtime, language: config.CONTENT_LANGUAGE },
+      req.id,
+    ),
   );
 
   route(app, sql, endpoints.curationQueue, async ({ actor, query }) => curationQueue(sql, actor, query, model));

@@ -3,6 +3,7 @@
 import { canonicalUrl } from "../content/url-guard.ts";
 import type { Sql } from "../db/index.ts";
 import type { FeedEntry } from "./feeds.ts";
+import { SchemaDriftError } from "./health.ts";
 import { pageMetadata } from "./page.ts";
 
 /**
@@ -52,7 +53,8 @@ export async function listedEntries(
   });
   // A listing always shows recent articles: none under the prefix means the layout or the prefix changed, and the
   // source must read as failing, not as having nothing new.
-  if (links.length === 0) throw new Error("a página da listagem não tem links de artigo com o prefixo configurado");
+  if (links.length === 0)
+    throw new SchemaDriftError("a página da listagem não tem links de artigo com o prefixo configurado");
   const known = new Set(
     (
       await sql<{ canonicalUrl: string }[]>`

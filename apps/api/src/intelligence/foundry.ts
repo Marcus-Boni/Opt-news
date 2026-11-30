@@ -4,6 +4,7 @@
 // model only reads the material the pipeline gives it, so every story keeps a traceable source.
 import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
 import { z } from "zod";
+import { parseRetryAfter } from "./health.ts";
 import { InvalidModelOutput, type ModelProvider, OUTPUTS, ProviderUnavailable, type Task } from "./model.ts";
 
 const SCOPE = "https://cognitiveservices.azure.com/.default";
@@ -151,10 +152,7 @@ const filtered = (task: Task) =>
   new InvalidModelOutput(`${task} bloqueado pelo filtro de conteúdo do Azure; revisar manualmente a fonte`);
 
 function retryAfter(res: Response): number | null {
-  const ms = Number(res.headers.get("retry-after-ms"));
-  if (ms > 0) return Math.min(ms, 30_000);
-  const s = Number(res.headers.get("retry-after"));
-  return s > 0 ? Math.min(s * 1000, 30_000) : null;
+  return parseRetryAfter(res.headers, Date.now(), 30_000);
 }
 
 const backoff = (attempt: number) => Math.min(1000 * 2 ** (attempt - 1), 15_000) * (0.75 + Math.random() / 2);

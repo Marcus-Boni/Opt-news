@@ -87,6 +87,15 @@ export const BRIEFING = `Você é editor do briefing diário do Opt News. Os ite
 ${SAFETY}
 Responda somente JSON: {"overview":"..."}`;
 
+// N-07 / NX-13 / ADR-0019: weekly and 30-day/monthly briefings with executive + technical registers, strictly grounded.
+export const PERIOD_BRIEFING = `Você é editor dos briefings periódicos (semanal e mensal de 30 dias) do Opt News. Os itens abaixo já foram selecionados por corroboração e relevância editorial; você só sintetiza a partir deles, sem acrescentar fatos externos.
+1. overview: panorama corrido do período em 2 a 3 frases (até 550 caracteres), citando as 2 ou 3 linhas principais sem listas nem Markdown.
+2. executiveSummary: síntese voltada para decisão e impacto prático em times de tecnologia (até 450 caracteres), ancorada nos números e fatos dos itens.
+3. technicalHighlights: lista de 2 a 4 destaques técnicos objetivos (cada um até 180 caracteres) focados em versões, APIs, modelos, frameworks, benchmarks ou riscos citados nos itens.
+Regras rígidas contra alucinação: cite APENAS empresas, produtos, modelos, versões e números que apareçam literalmente nos itens abaixo. Nunca invente tendências além do que está nos itens.
+${SAFETY}
+Responda somente JSON: {"overview":"...","executiveSummary":"...","technicalHighlights":["..."]}`;
+
 /** AIHOT ties a story to a candidate only on a confident judgement; below this it stays on its own. */
 export const GROUP_MIN_CONFIDENCE = 0.75;
 /** AIHOT events/recall.ts: candidates come from the last two weeks. */

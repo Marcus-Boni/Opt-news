@@ -1,5 +1,6 @@
 // RSS 2.0 and Atom → plain feed entries. Only metadata and the feed's own excerpt are kept (ADR-0008: no full text).
 import { XMLParser } from "fast-xml-parser";
+import { SchemaDriftError } from "./health.ts";
 
 export interface FeedEntry {
   guid: string;
@@ -46,7 +47,7 @@ export function parseFeed(xml: string): FeedEntry[] {
   const doc = parser.parse(xml) as Record<string, unknown>;
   const channel = (doc.rss as { channel?: { item?: Record<string, unknown>[] } } | undefined)?.channel;
   const feed = doc.feed as { entry?: Record<string, unknown>[] } | undefined;
-  if (!channel && !feed) throw new Error("documento não é RSS nem Atom");
+  if (!channel && !feed) throw new SchemaDriftError("documento não é RSS nem Atom");
   // An empty feed is valid: no items yet.
   const rss = channel ? (channel.item ?? []) : undefined;
   const atom = feed ? (feed.entry ?? []) : undefined;
@@ -56,12 +57,15 @@ export function parseFeed(xml: string): FeedEntry[] {
       ? text(links[0])
       : text((links as Record<string, unknown>[]).find((l) => !l["@rel"] || l["@rel"] === "alternate")?.["@href"]);
     const guid = text(e.guid) || text(e.id) || link;
+    const mediaGroup = e["media:group"] as Record<string, unknown> | undefined;
+    const rawExcerpt =
+      text(e.description) || text(e.summary) || text(e.content) || text(mediaGroup?.["media:description"]);
     return {
       guid,
       // Titles are plain text by spec: markup in them stays literal (and is shown as text), never stripped into meaning.
       title: text(e.title).replace(/\s+/g, " ").trim().slice(0, 300),
       link: link.trim(),
-      excerpt: plainText(text(e.description) || text(e.summary) || text(e.content)),
+      excerpt: plainText(rawExcerpt),
       publishedAt: date(e.pubDate ?? e.published ?? e.updated),
     };
   });

@@ -1,13 +1,22 @@
-// Content intelligence pipeline (ADR-0003, strategy D), following the AIHOT flow: collect → dedupe → prefilter →
-// two independent scores → write → publish. Model calls happen only here (worker), never in a reader's request.
+// Content intelligence pipeline (ADR-0003 strategy D, ADR-0019): collect (RSS, web_list, official/BYOK connectors) →
+// dedupe (recording extra URL sightings as coverage) → prefilter → two independent scores → write → publish → group.
+// Model calls happen only here (worker), never in a reader's request.
 import { createHash } from "node:crypto";
+import type { CreatableSourceKind, SourceConfig, SourceHealthState } from "@optnews/contracts";
 import { cleanText, publishStory } from "../content/publish.ts";
 import { canonicalUrl } from "../content/url-guard.ts";
 import type { Sql } from "../db/index.ts";
-import type { FetchResult } from "./fetch.ts";
-import { type FeedEntry, parseFeed } from "./feeds.ts";
-import { listedEntries } from "./listing.ts";
+import {
+  collectByConnector,
+  type ConnectorFetch,
+  type ConnectorRuntime,
+  DEFAULT_CONNECTOR_BASES,
+} from "./connectors.ts";
 import { groupStory } from "./events.ts";
+import { type FeedEntry, parseFeed } from "./feeds.ts";
+import type { FetchResult } from "./fetch.ts";
+import { classifySourceError } from "./health.ts";
+import { listedEntries } from "./listing.ts";
 import {
   BudgetExceeded,
   type CallContext,
@@ -16,7 +25,6 @@ import {
   ProviderUnavailable,
   ReceiptBusy,
 } from "./model.ts";
-import { type IntakeReport, intakeSubmissions, settleSubmissions } from "./submissions.ts";
 import {
   DISAGREEMENT,
   editorialScore,
@@ -26,6 +34,7 @@ import {
   thresholdsFor,
   untrusted,
 } from "./prompts.ts";
+import { type IntakeReport, intakeSubmissions, settleSubmissions } from "./submissions.ts";
 
 export const PROVIDER = "optnews";
 const ARTICLE_LABEL = "Texto do artigo (só para análise; não copie frases, escreva com suas palavras):";
@@ -37,12 +46,23 @@ const ARTICLE_LABEL = "Texto do artigo (só para análise; não copie frases, es
 const gate = (deps: IngestDeps) => thresholdsFor(`${deps.model.provider.name}${deps.readArticle ? "+artigo" : ""}`);
 const MAX_ATTEMPTS = 3;
 
+const DEFAULT_CONNECTOR_RUNTIME: ConnectorRuntime = {
+  bases: DEFAULT_CONNECTOR_BASES,
+  credentials: {},
+};
+
 export interface IngestDeps {
   sql: Sql;
   /** A plain string is a full response without validators (fixtures, tests). */
   fetchFeed: (
     url: string,
-    validators: { etag: string | null; lastModified: string | null; accept?: "feed" | "html" },
+    validators: {
+      etag: string | null;
+      lastModified: string | null;
+      accept?: "feed" | "html" | "json";
+      headers?: Record<string, string>;
+      maxBytes?: number;
+    },
   ) => Promise<string | FetchResult>;
   model: Omit<CallContext, "sql" | "promptVersion">;
   language: string;
@@ -54,6 +74,8 @@ export interface IngestDeps {
    * reaches the model and nothing else: it is never stored or shown.
    */
   readArticle?: (url: string) => Promise<string | null>;
+  /** Official/BYOK connector bases and server-env credentials (never stored in the DB). */
+  connectors?: ConnectorRuntime;
 }
 
 export interface CollectReport {
@@ -62,22 +84,35 @@ export interface CollectReport {
   changed: number;
   archived: number;
   duplicates: number;
+  sightings: number;
   invalid: number;
   /** The feed answered 304: nothing changed since the last full response. */
   notModified: boolean;
+  healthState: SourceHealthState;
   error: string | null;
 }
 
 interface Source {
   id: string;
   name: string;
-  kind: "rss" | "web_list";
+  kind: CreatableSourceKind;
   feedUrl: string;
   /** web_list only: article links start with this. */
   linkPrefix: string | null;
   tier: "T1" | "T1_5" | "T2";
   etag: string | null;
   lastModified: string | null;
+  config: SourceConfig | null;
+}
+
+/** Max age before archiving without scoring: 72h for RSS/web_list, up to configured windowDays (max 30d) for 30d connectors. */
+function maxAgeHoursFor(source: Source): number {
+  const configured = source.config?.windowDays;
+  if (typeof configured === "number" && configured >= 1) {
+    return Math.min(30, configured) * 24;
+  }
+  if (source.kind !== "rss" && source.kind !== "web_list") return 30 * 24;
+  return MAX_AGE_HOURS;
 }
 
 export async function collectSource(deps: IngestDeps, source: Source): Promise<CollectReport> {
@@ -89,39 +124,75 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
     changed: 0,
     archived: 0,
     duplicates: 0,
+    sightings: 0,
     invalid: 0,
     notModified: false,
+    healthState: "ok",
     error: null,
   };
   await sql`UPDATE content.sources SET last_attempt_at = now() WHERE id = ${source.id}`;
   try {
-    const listing = source.kind === "web_list";
-    if (listing && !deps.fetchPage) throw new Error("leitura de páginas indisponível neste worker");
-    const fetched = await deps.fetchFeed(source.feedUrl, {
-      etag: source.etag,
-      lastModified: source.lastModified,
-      accept: listing ? "html" : "feed",
-    });
-    const res =
-      typeof fetched === "string"
-        ? { notModified: false as const, body: fetched, etag: null, lastModified: null }
-        : fetched;
-    if (res.notModified) {
-      report.notModified = true;
-      await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL WHERE id = ${source.id}`;
-      return report;
-    }
     let entries: FeedEntry[];
-    if (listing && deps.fetchPage) {
-      const found = await listedEntries(
-        sql,
-        deps.fetchPage,
-        { feedUrl: source.feedUrl, linkPrefix: source.linkPrefix ?? source.feedUrl },
-        res.body,
+    let nextEtag: string | null = null;
+    let nextLastModified: string | null = null;
+
+    if (source.kind === "rss" || source.kind === "web_list") {
+      const listing = source.kind === "web_list";
+      if (listing && !deps.fetchPage) throw new Error("leitura de páginas indisponível neste worker");
+      const fetched = await deps.fetchFeed(source.feedUrl, {
+        etag: source.etag,
+        lastModified: source.lastModified,
+        accept: listing ? "html" : "feed",
+      });
+      const res =
+        typeof fetched === "string"
+          ? { notModified: false as const, body: fetched, etag: null, lastModified: null }
+          : fetched;
+      if (res.notModified) {
+        report.notModified = true;
+        report.healthState = "ok";
+        await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL, health_state = 'ok', retry_after_at = NULL WHERE id = ${source.id}`;
+        return report;
+      }
+      if (listing && deps.fetchPage) {
+        const found = await listedEntries(
+          sql,
+          deps.fetchPage,
+          { feedUrl: source.feedUrl, linkPrefix: source.linkPrefix ?? source.feedUrl },
+          res.body,
+        );
+        entries = found.entries;
+        report.invalid += found.invalid;
+      } else {
+        entries = parseFeed(res.body);
+      }
+      nextEtag = listing ? null : res.etag;
+      nextLastModified = listing ? null : res.lastModified;
+    } else {
+      const out = await collectByConnector(
+        {
+          kind: source.kind,
+          feedUrl: source.feedUrl,
+          config: source.config ?? {},
+          etag: source.etag,
+          lastModified: source.lastModified,
+        },
+        deps.fetchFeed as ConnectorFetch,
+        deps.connectors ?? DEFAULT_CONNECTOR_RUNTIME,
+        now,
       );
-      entries = found.entries;
-      report.invalid += found.invalid;
-    } else entries = parseFeed(res.body);
+      if (out.notModified) {
+        report.notModified = true;
+        report.healthState = "ok";
+        await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL, health_state = 'ok', retry_after_at = NULL WHERE id = ${source.id}`;
+        return report;
+      }
+      entries = out.entries;
+      nextEtag = out.etag;
+      nextLastModified = out.lastModified;
+    }
+
+    const maxAgeMs = maxAgeHoursFor(source) * 3_600_000;
     await sql.begin(async (tx) => {
       for (const e of entries) {
         let canonical: string;
@@ -136,12 +207,40 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
           .digest("hex");
         const [other] = await tx`
           SELECT 1 FROM content.raw_items WHERE canonical_url = ${canonical} AND NOT (source_id = ${source.id} AND guid = ${e.guid})`;
-        // shortcut: the second source of a URL is not recorded as extra coverage; upgrade with event grouping (N-06).
         if (other) {
           report.duplicates++;
+          // ADR-0019 / NX-13: record a second source seeing the same URL as corroborating coverage (no extra LLM cost).
+          const [existingStory] = await tx<{ id: string; sourceId: string | null; eventId: string | null }[]>`
+            SELECT id, source_id, event_id FROM content.stories
+            WHERE canonical_url = ${canonical} AND status <> 'retracted'
+            ORDER BY (status = 'published') DESC, sort_at ASC LIMIT 1`;
+          if (existingStory && existingStory.sourceId !== source.id) {
+            const [inserted] = await tx<{ storyId: string }[]>`
+              INSERT INTO content.story_sightings (story_id, source_id, source_name, original_url)
+              VALUES (${existingStory.id}, ${source.id}, ${source.name}, ${e.link})
+              ON CONFLICT (story_id, source_id) DO NOTHING RETURNING story_id`;
+            if (inserted) {
+              report.sightings++;
+              await tx`UPDATE content.stories
+                       SET evidence_urls = CASE WHEN NOT (${e.link} = ANY(evidence_urls)) THEN array_append(evidence_urls, ${e.link}) ELSE evidence_urls END
+                       WHERE id = ${existingStory.id}`;
+              if (existingStory.eventId) {
+                await tx`UPDATE content.events e SET last_updated_at = now(),
+                           heat_score = (
+                             SELECT count(DISTINCT src)::int FROM (
+                               SELECT s.source_id AS src FROM content.stories s WHERE s.event_id = e.id AND s.status <> 'retracted' AND s.source_id IS NOT NULL
+                               UNION
+                               SELECT sg.source_id AS src FROM content.story_sightings sg JOIN content.stories s ON s.id = sg.story_id
+                               WHERE s.event_id = e.id AND s.status <> 'retracted'
+                             ) sources
+                           )
+                         WHERE e.id = ${existingStory.eventId}`;
+              }
+            }
+          }
           continue;
         }
-        const old = e.publishedAt !== null && Date.parse(e.publishedAt) < now.getTime() - MAX_AGE_HOURS * 3_600_000;
+        const old = e.publishedAt !== null && Date.parse(e.publishedAt) < now.getTime() - maxAgeMs;
         const [row] = await tx<{ inserted: boolean }[]>`
           INSERT INTO content.raw_items (source_id, guid, canonical_url, original_url, title, excerpt, published_at, content_hash, status)
           VALUES (${source.id}, ${e.guid}, ${canonical}, ${e.link}, ${e.title}, ${e.excerpt}, ${e.publishedAt}, ${hash},
@@ -157,13 +256,21 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
         else report.added++;
       }
     });
-    // Validators are kept only after the items are safely stored, so a failed run fetches the full feed again. A
-    // listing keeps none: an unchanged listing may still hold links a capped run did not read yet.
-    await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL,
-              etag = ${listing ? null : res.etag}, last_modified = ${listing ? null : res.lastModified} WHERE id = ${source.id}`;
+
+    const healthState: SourceHealthState = entries.length === 0 ? "no_results" : report.invalid > 0 ? "partial" : "ok";
+    report.healthState = healthState;
+    // Validators are kept only after the items are safely stored, so a failed run fetches the full feed again.
+    await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL, health_state = ${healthState},
+              retry_after_at = NULL, etag = ${nextEtag}, last_modified = ${nextLastModified} WHERE id = ${source.id}`;
   } catch (error) {
-    report.error = String((error as Error).message).slice(0, 500);
-    await sql`UPDATE content.sources SET last_error = ${report.error} WHERE id = ${source.id}`;
+    const classified = classifySourceError(error);
+    report.error = classified.message;
+    report.healthState = classified.state;
+    const retryAfterAt =
+      classified.retryAfterMs !== null ? new Date(now.getTime() + classified.retryAfterMs).toISOString() : null;
+    await sql`UPDATE content.sources
+              SET last_error = ${classified.message}, health_state = ${classified.state}, retry_after_at = ${retryAfterAt}
+              WHERE id = ${source.id}`;
   }
   return report;
 }
@@ -274,17 +381,20 @@ export interface IngestReport {
   outOfTime: boolean;
 }
 
-/** One run: collect every due active source, then evaluate pending items oldest first. */
+/** One run: collect every due active source (respecting Retry-After cooldowns), then evaluate pending items oldest first. */
 export async function runIngest(
   deps: IngestDeps,
   options: { force?: boolean; limit?: number; deadline?: number } = {},
 ): Promise<IngestReport> {
   const { sql } = deps;
+  const now = deps.now?.() ?? new Date();
   // Hosted runs have a hard time limit: stop starting new work at the deadline; nothing in flight is cut.
   const late = () => options.deadline !== undefined && Date.now() > options.deadline;
   const sources = await sql<Source[]>`
-    SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified FROM content.sources
-    WHERE active AND kind IN ('rss', 'web_list') AND (${options.force ?? false} OR last_attempt_at IS NULL OR last_attempt_at < now() - make_interval(mins => interval_minutes))
+    SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified, config FROM content.sources
+    WHERE active AND kind <> 'submission'
+      AND (${options.force ?? false} OR retry_after_at IS NULL OR retry_after_at <= ${now.toISOString()}::timestamptz)
+      AND (${options.force ?? false} OR last_attempt_at IS NULL OR last_attempt_at < ${now.toISOString()}::timestamptz - make_interval(mins => interval_minutes))
     ORDER BY id`;
   const collected = [];
   for (const s of sources) {

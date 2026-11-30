@@ -1,15 +1,35 @@
-// One curation run: collect every due source, score and publish, then refresh today's briefing. Shared by the
-// long-running worker (pg-boss schedule) and the hosted cron endpoint (Vercel), so both run exactly the same code.
+// One curation run: collect every due source, score and publish, then refresh daily, weekly and monthly briefings.
+// Shared by the long-running worker (pg-boss schedule) and the hosted cron endpoint (Vercel), so both run identical code.
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { Config } from "../config.ts";
 import type { Sql } from "../db/index.ts";
-import { dayKey, generateDailyBriefing } from "./briefing.ts";
+import { dayKey, generateDailyBriefing, generatePeriodBriefing, monthKey, weekKey } from "./briefing.ts";
+import type { ConnectorRuntime } from "./connectors.ts";
 import { guardedFetch } from "./fetch.ts";
 import { foundryProvider } from "./foundry.ts";
 import { heuristicProvider } from "./model.ts";
 import { articleText } from "./page.ts";
 import { type IngestDeps, runIngest } from "./pipeline.ts";
+
+export function connectorRuntime(config: Config): ConnectorRuntime {
+  return {
+    bases: {
+      hnBaseUrl: config.HN_API_BASE_URL,
+      arxivBaseUrl: config.ARXIV_API_BASE_URL,
+      githubBaseUrl: config.GITHUB_API_BASE_URL,
+      redditBaseUrl: config.REDDIT_BASE_URL,
+      youtubeBaseUrl: config.YOUTUBE_BASE_URL,
+      xBaseUrl: config.X_API_BASE_URL,
+      scrapecreatorsBaseUrl: config.SCRAPECREATORS_BASE_URL,
+    },
+    credentials: {
+      xBearerToken: config.X_BEARER_TOKEN,
+      githubToken: config.GITHUB_TOKEN,
+      scrapecreatorsApiKey: config.SCRAPECREATORS_API_KEY,
+    },
+  };
+}
 
 export function ingestDeps(config: Config, sql: Sql): IngestDeps {
   // Pages are larger than feeds; the same guard (SSRF, redirects, deadline) applies.
@@ -34,6 +54,7 @@ export function ingestDeps(config: Config, sql: Sql): IngestDeps {
     language: config.CONTENT_LANGUAGE,
     fetchPage,
     readArticle: config.ARTICLE_READING ? async (url) => articleText(await fetchPage(url)) : undefined,
+    connectors: connectorRuntime(config),
   };
 }
 
@@ -68,14 +89,20 @@ export function registerCron(app: FastifyInstance, config: Config, sql: Sql): vo
 /** `deadline` (epoch ms) bounds a hosted run; the long-running worker passes none. */
 export async function runScheduled(deps: IngestDeps, force: boolean, deadline?: number) {
   const started = Date.now();
+  const now = new Date(started);
   const report = await runIngest(deps, { force, deadline });
-  // Today's briefing follows the day as it fills up. Yesterday's is refreshed too: stories found after midnight are
-  // dated the day before. An unchanged list reuses its receipt, so it costs nothing.
+  // Refresh yesterday + today (daily) plus current week (7d) and current month (30d).
+  // Unchanged story lists reuse existing model receipts, costing zero extra calls.
+  const modelCtx = { sql: deps.sql, ...deps.model };
   const briefings = [];
-  for (const day of [dayKey(new Date(started - 86_400_000)), dayKey(new Date(started))]) {
-    briefings.push(await generateDailyBriefing({ sql: deps.sql, ...deps.model }, day, { force: true }));
+  for (const day of [dayKey(new Date(started - 86_400_000)), dayKey(now)]) {
+    briefings.push(await generateDailyBriefing(modelCtx, day, { force: true }));
   }
-  const summary = { msg: "content.ingest done", ms: Date.now() - started, ...report, briefings };
+  const periodBriefings = [
+    await generatePeriodBriefing(modelCtx, "weekly", weekKey(now), { force: true, now }),
+    await generatePeriodBriefing(modelCtx, "monthly", monthKey(now), { force: true, now }),
+  ];
+  const summary = { msg: "content.ingest done", ms: Date.now() - started, ...report, briefings, periodBriefings };
   console.log(JSON.stringify(summary));
   return summary;
 }

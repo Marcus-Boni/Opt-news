@@ -10,7 +10,7 @@ import {
   scriptedModel,
 } from "../../../../tools/fixtures/feeds.ts";
 import { loadConfig } from "../config.ts";
-import { dayKey, generateDailyBriefing } from "../intelligence/briefing.ts";
+import { dayKey, generateDailyBriefing, generatePeriodBriefing, monthKey, weekKey } from "../intelligence/briefing.ts";
 import { type IngestReport, runIngest } from "../intelligence/pipeline.ts";
 import { DEV_TENANT } from "../routes.ts";
 import { connect, type Sql } from "./index.ts";
@@ -133,9 +133,12 @@ if (import.meta.main) {
       await seedSources(sql, config.FAKE_FEEDS_BASE_URL);
       const report = await ingestFixtures(sql);
       const model = { sql, provider: scriptedModel(), dailyLimit: 1000 };
-      for (const day of [dayKey(new Date(Date.now() - 86_400_000)), dayKey(new Date())]) {
+      const now = new Date();
+      for (const day of [dayKey(new Date(now.getTime() - 86_400_000)), dayKey(now)]) {
         await generateDailyBriefing(model, day, { force: true });
       }
+      await generatePeriodBriefing(model, "weekly", weekKey(now), { force: true, now });
+      await generatePeriodBriefing(model, "monthly", monthKey(now), { force: true, now });
       await seedCollaboration(sql);
       console.log("seed ok", report.outcomes);
     }
