@@ -1,26 +1,33 @@
-// Starter list of public feeds (Q-02, proposal under review): official AI and cloud blogs (T1), technical press and
-// analysis (T1_5), general tech press (T2). Every source uses the summary + link policy (ADR-0008): title, feed
-// excerpt and link only, never the full text. Checked by hand on 2026-11-02; VentureBeat left out (answers 429).
-// Sites without a feed (Anthropic, Claude) are listing pages (web_list, ADR-0015): title, description and date
-// come from each article's preview metadata. The second block matches the AIHOT demo list (industry/sources.json).
-// Registers through the same admin rule as the UI (URL guard, duplicates, audit), as the dev admin persona, and
-// pauses the synthetic sources so the two never mix:
-//   DATABASE_URL=... node tools/real-sources.ts
+// Starter catalog of public feeds and official/BYOK multi-source connectors (Q-02, ADR-0008, ADR-0015, ADR-0019):
+// official AI and cloud blogs (T1), technical press and analysis (T1_5), general tech press (T2), plus multi-source
+// connectors (Hacker News, arXiv, GitHub Releases, Reddit RSS, YouTube Atom, X API v2 BYOK, ScrapeCreators BYOK).
+// Every source uses the summary + link policy (ADR-0008): title, short excerpt and canonical link only, never full text.
+// Registers through the same admin rule as the UI (URL guard, duplicates, audit), and pauses synthetic sources:
+//   DATABASE_URL=... node tools/real-sources.ts                     (24 feeds/listagens base)
+//   DATABASE_URL=... node tools/real-sources.ts --multi             (+ conectores oficiais gratuitos: HN, arXiv, GitHub, Reddit, YouTube)
+//   DATABASE_URL=... node tools/real-sources.ts --multi --byok      (+ templates BYOK: X API v2, TikTok/Instagram/LinkedIn; ficam pausados se a chave não existir)
+import type { CreatableSourceKind, SourceConfig } from "@optnews/contracts";
 import { loadConfig } from "@optnews/api/config";
 import { connect } from "@optnews/api/db/index";
 import type { Actor } from "@optnews/api/identity/policy";
+import { connectorRuntime } from "@optnews/api/intelligence/scheduled";
 import { createSource, updateSource } from "@optnews/api/intelligence/sources";
 
 type Tier = "T1" | "T1_5" | "T2";
-export const REAL_SOURCES: {
+export interface SourceSeedEntry {
   id: string;
   name: string;
-  feedUrl: string;
-  kind?: "rss" | "web_list";
+  feedUrl?: string;
+  kind?: CreatableSourceKind;
   linkPrefix?: string;
+  config?: SourceConfig;
   tier: Tier;
   intervalMinutes: number;
-}[] = [
+  /** Env var required for active collection; if missing when registering, source starts paused. */
+  requiresEnv?: "X_BEARER_TOKEN" | "SCRAPECREATORS_API_KEY";
+}
+
+export const REAL_SOURCES: SourceSeedEntry[] = [
   {
     id: "anthropic-news",
     name: "Anthropic — Notícias",
@@ -165,7 +172,140 @@ export const REAL_SOURCES: {
   { id: "tecnoblog", name: "Tecnoblog", feedUrl: "https://tecnoblog.net/feed/", tier: "T2", intervalMinutes: 30 },
 ];
 
+/** Official free multi-source connectors (HN, arXiv, GitHub Releases, Reddit official RSS, YouTube official Atom). */
+export const MULTI_SOURCE_FREE: SourceSeedEntry[] = [
+  {
+    id: "hn-ia-agentes",
+    name: "Hacker News — IA, LLMs e Agentes",
+    kind: "hackernews",
+    config: { query: "AI agents OR LLM OR MCP", minPoints: 40, windowDays: 30 },
+    tier: "T1_5",
+    intervalMinutes: 60,
+  },
+  {
+    id: "arxiv-cs-ai",
+    name: "arXiv — Inteligência Artificial (cs.AI)",
+    kind: "arxiv",
+    config: { category: "cs.AI", query: "agents OR reasoning", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 360,
+  },
+  {
+    id: "arxiv-cs-cl",
+    name: "arXiv — Computação e Linguagem (cs.CL)",
+    kind: "arxiv",
+    config: { category: "cs.CL", query: "LLM OR evaluation", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 360,
+  },
+  {
+    id: "gh-mcp-ts",
+    name: "GitHub Releases — MCP TypeScript SDK",
+    kind: "github_releases",
+    config: { repo: "modelcontextprotocol/typescript-sdk", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 120,
+  },
+  {
+    id: "gh-ollama",
+    name: "GitHub Releases — Ollama",
+    kind: "github_releases",
+    config: { repo: "ollama/ollama", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 120,
+  },
+  {
+    id: "gh-anthropic-sdk-ts",
+    name: "GitHub Releases — Anthropic TypeScript SDK",
+    kind: "github_releases",
+    config: { repo: "anthropics/anthropic-sdk-typescript", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 180,
+  },
+  {
+    id: "reddit-localllama",
+    name: "Reddit — r/LocalLLaMA",
+    kind: "reddit",
+    config: { subreddit: "LocalLLaMA", windowDays: 30 },
+    tier: "T2",
+    intervalMinutes: 120,
+  },
+  {
+    id: "reddit-machinelearning",
+    name: "Reddit — r/MachineLearning",
+    kind: "reddit",
+    config: { subreddit: "MachineLearning", windowDays: 30 },
+    tier: "T1_5",
+    intervalMinutes: 180,
+  },
+  {
+    id: "yt-google-deepmind",
+    name: "YouTube — Google DeepMind",
+    kind: "youtube",
+    config: { channelId: "UCP7jMXSY2xbc3KCAE0MHQ-A", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 360,
+  },
+  {
+    id: "yt-openai",
+    name: "YouTube — OpenAI",
+    kind: "youtube",
+    config: { channelId: "UCXZCJLdBC09xxGZ6gcdrc6A", windowDays: 30 },
+    tier: "T1",
+    intervalMinutes: 360,
+  },
+];
+
+/** Opt-in BYOK connectors (X API v2, ScrapeCreators TikTok/Instagram/LinkedIn). Auto-paused if key is absent. */
+export const MULTI_SOURCE_BYOK: SourceSeedEntry[] = [
+  {
+    id: "x-ia-agentes",
+    name: "X — IA, Agentes e Engenharia",
+    kind: "x_api",
+    config: { query: "(AI agents OR MCP OR LLM) -is:retweet lang:en", windowDays: 7 },
+    tier: "T2",
+    intervalMinutes: 120,
+    requiresEnv: "X_BEARER_TOKEN",
+  },
+  {
+    id: "tiktok-ia-dev",
+    name: "TikTok — Engenharia e Ferramentas de IA",
+    kind: "scrapecreators",
+    config: { platform: "tiktok", query: "AI agents engineering", windowDays: 30 },
+    tier: "T2",
+    intervalMinutes: 360,
+    requiresEnv: "SCRAPECREATORS_API_KEY",
+  },
+  {
+    id: "instagram-ia-dev",
+    name: "Instagram — Novidades de IA e Produto",
+    kind: "scrapecreators",
+    config: { platform: "instagram", query: "artificial intelligence tools", windowDays: 30 },
+    tier: "T2",
+    intervalMinutes: 360,
+    requiresEnv: "SCRAPECREATORS_API_KEY",
+  },
+  {
+    id: "linkedin-ia-enterprise",
+    name: "LinkedIn — IA Corporativa e Arquitetura",
+    kind: "scrapecreators",
+    config: { platform: "linkedin", query: "AI agents enterprise architecture", windowDays: 30 },
+    tier: "T1_5",
+    intervalMinutes: 360,
+    requiresEnv: "SCRAPECREATORS_API_KEY",
+  },
+];
+
 if (import.meta.main) {
+  const args = new Set(process.argv.slice(2));
+  const includeMulti = args.has("--multi") || args.has("--all");
+  const includeByok = args.has("--byok") || args.has("--all");
+  const catalog = [
+    ...REAL_SOURCES,
+    ...(includeMulti ? MULTI_SOURCE_FREE : []),
+    ...(includeByok ? MULTI_SOURCE_BYOK : []),
+  ];
+
   const config = loadConfig();
   const sql = connect(config.DATABASE_URL, 1);
   // The audit trail names the admin who ran it (the dev admin persona locally).
@@ -175,15 +315,22 @@ if (import.meta.main) {
     WHERE m.status = 'active' GROUP BY m.id HAVING 'admin' = ANY(array_agg(r.role)) ORDER BY m.display_name LIMIT 1`;
   if (!admin) throw new Error("nenhum admin ativo: rode o seed base");
   const actor: Actor = admin;
-  const deps = { privateHosts: [], model: "-" };
+  const deps = { privateHosts: [], model: "-", connectorBases: connectorRuntime(config).bases };
   try {
-    for (const s of REAL_SOURCES) {
+    for (const s of catalog) {
       const [exists] = await sql`SELECT 1 FROM content.sources WHERE id = ${s.id}`;
       if (exists) continue;
-      await sql.begin((tx) => createSource(tx, actor, { kind: "rss", ...s }, deps, "tools/real-sources"));
-      console.log("cadastrada", s.id);
+      const { requiresEnv, ...payload } = s;
+      await sql.begin((tx) => createSource(tx, actor, { kind: "rss", ...payload }, deps, "tools/real-sources"));
+      const missingKey = requiresEnv && !config[requiresEnv];
+      if (missingKey) {
+        await sql.begin((tx) => updateSource(tx, actor, s.id, { active: false }, deps, "tools/real-sources"));
+        console.log("cadastrada (pausada; falta", requiresEnv, ")", s.id);
+      } else {
+        console.log("cadastrada", s.id);
+      }
     }
-    const real = REAL_SOURCES.map((s) => s.id);
+    const real = catalog.map((s) => s.id);
     const synthetic = await sql<
       { id: string }[]
     >`SELECT id FROM content.sources WHERE active AND kind <> 'submission' AND id <> ALL(${real})`;

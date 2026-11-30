@@ -1,6 +1,10 @@
 // SYNTHETIC sources and feed items (fictitious companies, example.* domains; no third-party text) served as real RSS
 // and Atom, plus the answers a scripted model gives for each. Some items are adversarial on purpose (see `case`).
-import { briefingFromHeadlines, type ModelProvider } from "../../apps/api/src/intelligence/model.ts";
+import {
+  briefingFromHeadlines,
+  type ModelProvider,
+  periodBriefingFromHeadlines,
+} from "../../apps/api/src/intelligence/model.ts";
 
 const H = 3_600_000;
 
@@ -365,6 +369,7 @@ export function scriptedModel(items: () => FixtureItem[] = () => [...ITEMS, LATE
     async complete(task: string, _system: string, user: string) {
       model.calls++;
       if (task === "briefing") return { overview: briefingFromHeadlines(user) };
+      if (task === "period_briefing") return periodBriefingFromHeadlines(user);
       const title = /Título: (.*)/.exec(user)?.[1] ?? "";
       const excerpt = /Trecho do feed: (.*)/.exec(user)?.[1] ?? "";
       const f = items().find((i) => i.title === title);

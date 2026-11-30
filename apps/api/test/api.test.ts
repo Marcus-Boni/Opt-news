@@ -647,21 +647,25 @@ describe("rate limit", () => {
 });
 
 describe("migrations", () => {
-  test("0003 and 0002 revert and reapply on their own", async () => {
+  test("0004, 0003 and 0002 revert and reapply on their own", async () => {
     const exists = async (table: string, column = "%") =>
       (
         await sql<{ n: number }[]>`
           SELECT count(*)::int AS n FROM information_schema.columns
           WHERE table_schema = 'content' AND table_name = ${table} AND column_name LIKE ${column}`
       )[0]?.n ?? -1;
+    assert.equal(await migrateDown(sql), "0004_intelligence_v2");
+    assert.equal(await exists("sources", "health_state"), 0);
+    assert.equal(await exists("story_sightings"), 0);
     assert.equal(await migrateDown(sql), "0003_web_list");
     assert.equal(await exists("sources", "link_prefix"), 0);
     assert.equal(await migrateDown(sql), "0002_curation");
     assert.equal(await exists("curation_labels"), 0);
-    assert.deepEqual(await migrateUp(sql), ["0002_curation", "0003_web_list"]);
+    assert.deepEqual(await migrateUp(sql), ["0002_curation", "0003_web_list", "0004_intelligence_v2"]);
   });
 
   test("down removes every schema and up restores them", async () => {
+    assert.equal(await migrateDown(sql), "0004_intelligence_v2");
     assert.equal(await migrateDown(sql), "0003_web_list");
     assert.equal(await migrateDown(sql), "0002_curation");
     assert.equal(await migrateDown(sql), "0001_init");
@@ -672,7 +676,7 @@ describe("migrations", () => {
         >`SELECT count(*)::int AS n FROM pg_namespace WHERE nspname IN ('identity','content','community','meetups','knowledge','ops')`
       )[0]?.n;
     assert.equal(await schemas(), 0);
-    assert.deepEqual(await migrateUp(sql), ["0001_init", "0002_curation", "0003_web_list"]);
+    assert.deepEqual(await migrateUp(sql), ["0001_init", "0002_curation", "0003_web_list", "0004_intelligence_v2"]);
     assert.equal(await schemas(), 6);
   });
 });

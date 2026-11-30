@@ -47,13 +47,35 @@ await check("feed com notícias", async () => {
   storyId = page.items[0]?.id ?? "";
 });
 await check("detalhe com proveniência", async () => {
-  const s = (await (await get(`/api/v1/stories/${storyId}`, cookie)).json()) as { provenance?: { provider: string } };
+  const s = (await (await get(`/api/v1/stories/${storyId}`, cookie)).json()) as {
+    provenance?: { provider: string };
+    evidence?: { sourcesCount: number; confidence: string };
+  };
   if (!s.provenance?.provider) throw new Error("sem proveniência");
+  if (!s.evidence?.confidence) throw new Error("sem sinal de evidência");
+});
+await check("radar 30 dias", async () => {
+  const r = (await (await get("/api/v1/radar?days=30", cookie)).json()) as {
+    windowDays: number;
+    outcome: string;
+    items: unknown[];
+    sourceKinds: unknown[];
+  };
+  if (r.windowDays !== 30) throw new Error(`janela inesperada: ${r.windowDays}`);
+  if (r.outcome !== "ok" && r.outcome !== "nothing_solid") throw new Error(`outcome inválido: ${r.outcome}`);
+});
+await check("briefings diário, semanal e mensal", async () => {
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    const res = (await (await get(`/api/v1/briefings?kind=${kind}`, cookie)).json()) as unknown;
+    if (!Array.isArray(res)) throw new Error(`briefings ${kind} sem lista`);
+  }
 });
 await check("busca", async () => void (await get("/api/v1/search?q=agentes", cookie)));
-await check("web servido (SPA)", async () => {
-  const res = await fetch(new URL("/", base));
-  if (res.status === 404) throw new Error("web não servido (SERVE_WEB=false?) — ignore em dev");
+await check("web servido (SPA / e /radar)", async () => {
+  const home = await fetch(new URL("/", base));
+  const radar = await fetch(new URL("/radar", base));
+  if (home.status === 404 || radar.status === 404)
+    throw new Error("web não servido (SERVE_WEB=false?) — ignore em dev");
 });
 await check("logout", async () => {
   const res = await fetch(new URL("/api/v1/auth/logout", base), {

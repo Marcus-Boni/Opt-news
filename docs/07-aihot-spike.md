@@ -277,6 +277,23 @@ Portabilidade manual e revisada (ADR-0003). Repositórios lidos sem executar nad
   - Pesos de engajamento social.
   - Síntese sem schema de saída.
 
+### 8.2 Revisão do `last30days-skill` `v4.3.2` (`a854f3b`) → `v4.8.1` (`2107c76`) e implementação (2026-11-29)
+
+Auditoria estática em clone isolado sem execução de código externo (`LICENSE`: MIT, © 2026 Matt Van Horn). Nenhum código Python/Rust/MCP foi copiado ou acoplado; os mecanismos aplicáveis foram reimplementados em TypeScript estrito sob **ADR-0019**:
+
+- **Implementado no Opt News (v2 de inteligência — 30 dias + conectores oficiais/BYOK):**
+  - **Radar de 7/14/30 dias (`/api/v1/radar` e `/radar`)** + **Briefings semanal e mensal (30 dias)** (`NX-13`, `briefing.ts`, `trends.ts`, `radar.ts`), com piso absoluto de confiança + estado vazio honesto (`nothing_solid` + `weakSignal`), diversidade MMR por história (`STORY_CAP`), particionamento temporal estrito, decaimento temporal por recência e delta período-contra-período por tópico.
+  - **Memória organizacional cruzada ("Já discutido na Optsolv")**: inspirado no padrão *From your library*, consulta offline/determinística FTS PostgreSQL com ACL (`findRelatedInternal`) ligando notícias e o Radar de 30 dias a meetups, insights e debates internos (custo zero de LLM).
+  - **Sinais objetivos de evidência**: `Confirmado por N fontes`, `Fonte única` e `Evidência fraca`, mais registro de segunda fonte da mesma URL canônica em `content.story_sightings` (fechando o `shortcut` de `pipeline.ts`).
+  - **Recall complementar por entidades técnicas** no agrupamento (`entities.ts`, `events.ts`), preservando símbolos (`C++`, `C#`, `.NET`, `Node.js`, `GPT-4o`) e com trava anti-buraco-negro (`MAX_EVENT_STORIES = 12`).
+  - **Saúde tipada por fonte (`health.ts`) + `Retry-After` HTTP-date + remoção de credenciais em redirect cross-origin (`fetch.ts`, `foundry.ts`)**: `ok`, `no_results`, `partial`, `rate_limited` (com cooldown `retry_after_at`), `auth_failed`, `payment_required`, `timeout`, `unreachable`, `schema_drift`.
+  - **Conectores oficiais e BYOK documentados (`connectors.ts`, política `summary_link`)**: Hacker News (Algolia API com filtro de `points` no cliente), arXiv (Atom API com `submittedDate` antes do limite, fix `2ce69c9`), GitHub Releases (REST API), Reddit (RSS oficial, sem cookies), YouTube (Atom oficial de canal, sem `yt-dlp`/transcrição), X API v2 (`X_BEARER_TOKEN` oficial via env) e ScrapeCreators BYOK (`SCRAPECREATORS_API_KEY` via env para TikTok, Instagram e LinkedIn).
+  - **Harness de avaliação offline (`npm run eval:intelligence`)**: verificação determinística de grounding, piso de confiança, MMR, entidades e `Retry-After` sem rede nem custo.
+- **Mantido fora do escopo (regras não negociáveis):**
+  - Extração de cookies de navegador (`chrome_cookies.py`, `safari_cookies.py`, `reddit_session`) e cliente GraphQL não oficial `bird-search`.
+  - Binário Rust auto-baixado em runtime (`last30days-core`), CLIs externos (`yt-dlp`, `*-pp-cli`), proxies/extratores não aprovados (Jina, Perplexity, Exa, Bright Data, Deepline) e publicação pública (`ht-ml.app`).
+  - Armazenamento de texto integral ou transcrições completas (`ADR-0008`).
+
 ### 8.1 Medição do agrupamento em produção (2026-11-17)
 
 Leitura autorizada pelo responsável, feita só em transação `READ ONLY` com o papel `optnews_app`, sem chamadas a modelo. Para repetir: `npm run grouping:check` (`tools/grouping-check.ts`).

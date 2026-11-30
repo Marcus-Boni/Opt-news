@@ -30,7 +30,8 @@
     "ingest:once": "node --env-file-if-exists=.env apps/worker/src/main.ts --once",
     "model:check": "node --env-file-if-exists=.env tools/model-check.ts",
     "sources:real": "node --env-file-if-exists=.env tools/real-sources.ts",
-    "grouping:check": "node --env-file-if-exists=.env tools/grouping-check.ts"
+    "grouping:check": "node --env-file-if-exists=.env tools/grouping-check.ts",
+    "eval:intelligence": "node --import ./tools/test-network-guard.ts tools/eval-intelligence.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
