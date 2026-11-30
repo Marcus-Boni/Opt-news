@@ -273,7 +273,7 @@ export const MULTI_SOURCE_BYOK: SourceSeedEntry[] = [
     kind: "scrapecreators",
     config: { platform: "tiktok", query: "AI agents engineering", windowDays: 30 },
     tier: "T2",
-    intervalMinutes: 360,
+    intervalMinutes: 1440,
     requiresEnv: "SCRAPECREATORS_API_KEY",
   },
   {
@@ -282,7 +282,7 @@ export const MULTI_SOURCE_BYOK: SourceSeedEntry[] = [
     kind: "scrapecreators",
     config: { platform: "instagram", query: "artificial intelligence tools", windowDays: 30 },
     tier: "T2",
-    intervalMinutes: 360,
+    intervalMinutes: 1440,
     requiresEnv: "SCRAPECREATORS_API_KEY",
   },
   {
@@ -291,7 +291,7 @@ export const MULTI_SOURCE_BYOK: SourceSeedEntry[] = [
     kind: "scrapecreators",
     config: { platform: "linkedin", query: "AI agents enterprise architecture", windowDays: 30 },
     tier: "T1_5",
-    intervalMinutes: 360,
+    intervalMinutes: 1440,
     requiresEnv: "SCRAPECREATORS_API_KEY",
   },
 ];
