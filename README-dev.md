@@ -167,9 +167,15 @@ SELECT id, 'admin' FROM identity.members WHERE display_name = '<Nome Sobrenome>'
 
 Para testar sem conflito com outro servidor na 3001/5173: `API_PORT=8080 SERVE_WEB=true WEB_ORIGIN=http://localhost:8080 npm run dev:api`, depois de `npm run build`.
 
+## Publicação no Kubernetes (DEV)
+
+No ar em https://opt-news-dev.optsolv.com.br. Decisão em [ADR-0020](docs/12-adrs.md).
+
+Merge na `main` não publica nada. Quem publica é uma tag de versão `x.y.z` criada na `main`: o pipeline do Azure DevOps roda lint, tipos e testes, monta a imagem, e a Release aplica os manifestos no cluster. Os manifestos, o pipeline, o passo a passo, a operação e o rollback ficam em `devops/`, que existe só no repositório interno (Azure DevOps), não na cópia pública do GitHub.
+
 ## Publicação na Vercel
 
-Decisão em [ADR-0018](docs/12-adrs.md). O projeto da Vercel aponta para a raiz do repositório, e o `vercel.json` manda rodar `npm run build:vercel`, que gera `.vercel/output`: site estático, uma função da API em `gru1` e o cron.
+Substituída pelo Kubernetes (ADR-0020) em 13/12/2026: a produção da Vercel foi republicada sem crons e não coleta mais. Um novo `build:vercel` recoloca os crons. Decisão em [ADR-0018](docs/12-adrs.md). O projeto da Vercel aponta para a raiz do repositório, e o `vercel.json` manda rodar `npm run build:vercel`, que gera `.vercel/output`: site estático, uma função da API em `gru1` e o cron.
 
 **Variáveis de ambiente (só Production):**
 

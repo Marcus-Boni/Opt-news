@@ -206,7 +206,7 @@
 
 ## ADR-0018 — Publicação na Vercel (Build Output API, função única e cron)
 
-**Status:** Aceita (2026-11-13) como hospedagem inicial. Q-05 continua aberta para a hospedagem definitiva (Azure).
+**Status:** Substituída pela ADR-0020 (2026-12-13). A curadoria saiu da Vercel: o último deploy de produção foi publicado sem crons, e o site em opt-news.vercel.app ficou só como cópia sem coleta. Era Aceita (2026-11-13) como hospedagem inicial.
 
 **Contexto:** a API é um servidor Fastify, e o worker é um processo que fica rodando, com pg-boss. A Vercel roda funções sob demanda e não documenta como compila TypeScript que importa outros arquivos com extensão `.ts`, que é o padrão do repositório; a comunidade relata falhas nesse caso. O banco é o Flexible Server da ADR-0016.
 
@@ -269,3 +269,36 @@
 - **Migração:** `0004_intelligence_v2.up.sql` / `.down.sql` (estritamente aditiva e reversível).
 - **Custos:** Radar 30d, sightings, memória interna e estado vazio honesto custam **zero** chamadas ao modelo; briefings semanal/mensal usam 1 chamada `period_briefing` com recibo idempotente; conectores BYOK ficam desligados por padrão até configuração explícita de chaves no ambiente e revisão `Q-02`.
 - **Rollback:** `npm run db:rollback` reverte `0004_intelligence_v2`; pausar ou remover credenciais env desliga instantaneamente qualquer conector BYOK sem afetar leitura ou os 4 pilares.
+
+## ADR-0020 — Ambiente DEV no Kubernetes da empresa (AKS)
+
+**Status:** Aceita e no ar (2026-12-13, versão 1.0.0). Substitui a ADR-0018 (Vercel), cuja curadoria foi desligada no mesmo dia. Q-05 (hospedagem de produção) continua aberta.
+
+**Contexto:** na Vercel (plano Hobby) a curadoria roda no máximo de hora em hora, por um cron que a Vercel não repete quando falha, dentro de uma função com teto de 300 s; os logs duram 1 h. O processo do worker com pg-boss (ADR-0011) não roda lá. A Optsolv publica seus sistemas internos num cluster AKS próprio, com build no Azure DevOps e imagens num Azure Container Registry, e o `AGENTS.md` pede Azure DevOps como destino operacional. Os ambientes de desenvolvimento ficam num namespace compartilhado, com cota, Pod Security `restricted`, NetworkPolicy e policies de admissão próprias.
+
+**Decisão:**
+- **Uma imagem, dois Deployments.** A mesma imagem (`Dockerfile`, não-root, `node:24-alpine`) roda a API, que serve o web compilado (`SERVE_WEB=true`), e o worker, com o pg-boss e o cron de 15 min (`INGEST_CRON`). O código é o mesmo em qualquer hospedagem: `PLATFORM=self`.
+- **Migrações no deploy:** um initContainer roda `migrate.ts up` antes da API subir. Um advisory lock no `migrate.ts` serializa dois deploys simultâneos. As migrações continuam aditivas (voltar a imagem não desfaz migração).
+- **Publicação por versão:** merge na `main` não publica. Uma tag `x.y.z` num commit da `main` dispara o pipeline YAML (lint, tipos, testes com Postgres descartável, build da imagem no registry, artefato com os manifestos), que recusa tag fora do formato ou fora da `main`. A imagem leva `<data.seq>-<x.y.z>`, e o `/healthz` responde a versão. Uma Release clássica aplica os manifestos e espera o rollout. É o mesmo modelo das outras aplicações da empresa.
+- **Namespace compartilhado:** prioridade baixa obrigatória, UID numérico, sem privilégio, raiz somente leitura, sem token da API do Kubernetes, `terminationGracePeriodSeconds` ≤ 30. Exposição por `Ingress` padrão com o Traefik do cluster e HTTPS: `https://opt-news-dev.optsolv.com.br`.
+- **Cota:** o namespace inteiro tem uma cota pequena de CPU e memória, e o Opt News (API e worker, 256Mi de limite cada, `--max-old-space-size` abaixo disso) ocupa o teto de limites. Por isso a estratégia é `Recreate`: um pod extra de rolling update estouraria a cota.
+- **Configuração:** o ConfigMap tem só valores não sensíveis. Banco, IDs do Entra, segredos e chaves BYOK vão para um Secret criado do `.env` local por script, sem passar pelo Git nem pelo Azure DevOps.
+- **Modelo real:** `MODEL_PROVIDER=foundry`. O teto `MODEL_DAILY_CALL_LIMIT` continua valendo, e os recibos idempotentes (`content.model_receipts`) evitam chamada repetida.
+- **Ambiente "como produção":** `NODE_ENV=production`, então valem as travas do `config.ts`: login Entra obrigatório, `WEB_ORIGIN` https e banco com `sslmode=verify-full`. O banco é o mesmo da ADR-0016.
+- **Conexões:** o pg-boss usa 2 conexões (antes, o padrão de 10). API 10 + worker 4 + pg-boss 2 ficam dentro do limite de 40 do papel.
+- **Keep-alive:** o Fastify mantém conexões ociosas por 95 s (o padrão é 72 s), acima dos 90 s em que o Traefik as reaproveita, para evitar 502 esporádico.
+- **Infraestrutura fora do repositório público:** os manifestos, o pipeline e o guia de operação ficam em `devops/`, só no repositório interno do Azure DevOps. A cópia pública no GitHub recebe o resto.
+
+**Riscos e limites:**
+- O Opt News ocupa o teto de limites da cota do namespace compartilhado. Outro sistema no mesmo namespace precisa de cota maior (administrador do cluster).
+- Deploy com `Recreate` deixa o site alguns segundos fora do ar.
+- Namespace compartilhado: quem o administra consegue ler o Secret. Para produção, namespace próprio e segredo em Key Vault.
+- O IP do cliente que chega à API depende de como o LoadBalancer do Traefik repassa o tráfego. Se for o IP do nó, visitantes anônimos dividem o mesmo limite de requisições (membros logados contam por conta).
+
+**Alternativas descartadas:**
+- Continuar só na Vercel: cron limitado, sem worker de verdade e fora do Azure DevOps.
+- Namespace próprio: o administrador concentra os ambientes de dev num só.
+- Release em YAML (stage de deploy no mesmo pipeline): mais "como código", mas foge do padrão que a equipe opera nas outras aplicações.
+- Migração como Job separado: mais um objeto e mais cota; o initContainer já bloqueia a subida quando a migração falha.
+
+**Rollback:** Redeploy de um release anterior na Release do Azure DevOps (detalhes em `devops/README.md`, no repositório interno).

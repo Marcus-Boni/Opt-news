@@ -1,9 +1,18 @@
 node_modules
 **/node_modules
 **/dist
+.git
+# Secrets never enter the image or the `az acr build` upload (.env.local holds a Vercel token).
 .env
+.env.*
+!.env.example
+.vercel
 .agents
 .claude
+.impeccable
+.playwright-mcp
 docs
 templates
+devops
+apps/*/test
 *.log

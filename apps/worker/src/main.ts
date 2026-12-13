@@ -20,7 +20,8 @@ if (process.argv.includes("--once")) {
     await sql.end();
   }
 } else {
-  const boss = new PgBoss({ connectionString: config.DATABASE_URL, schema: "ops_jobs" });
+  // max 2: the queue is one job every few minutes, and the role shares a 40-connection limit with the API.
+  const boss = new PgBoss({ connectionString: config.DATABASE_URL, schema: "ops_jobs", max: 2 });
   boss.on("error", (error) => console.error(JSON.stringify({ msg: "pg-boss error", error: String(error) })));
   await boss.start();
   await boss.createQueue("content.ingest.dlq");

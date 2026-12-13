@@ -1,6 +1,6 @@
 # Como foi feita a página de apresentação do Opt News
 
-Página: https://opt-news.vercel.app/sobre
+Página: https://opt-news-dev.optsolv.com.br/sobre
 
 ## A ideia em uma frase
 

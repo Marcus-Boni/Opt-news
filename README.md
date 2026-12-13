@@ -8,6 +8,8 @@
 
 Plataforma interna de inteligência tecnológica da Optsolv. Coleta fontes oficiais e de imprensa, resume em português com IA marcada como IA e liga cada notícia à discussão, ao meetup e ao aprendizado que ela gerou.
 
+**No ar (DEV):** [opt-news-dev.optsolv.com.br](https://opt-news-dev.optsolv.com.br), com login pela conta Microsoft da Optsolv.
+
 [![Status](https://img.shields.io/badge/status-vertical%20slice%2001-FF4800?style=flat-square)](docs/16-plano-vertical-slice.md)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2024.11-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7%20strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.base.json)
@@ -232,7 +234,7 @@ O login simulado é recusado com `NODE_ENV=production`. A lista completa e os fl
 | `AUTH_MODE` | `dev` | `dev` = login simulado (recusado em produção). `entra` = conta Microsoft da Optsolv ([ADR-0017](docs/12-adrs.md)) |
 | `WEB_ORIGIN` | `http://localhost:5173` | Endereço do web; forma o redirect do Entra. `https` em produção |
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | — | App registration "Opt News". Obrigatórios com `AUTH_MODE=entra` |
-| `CRON_SECRET` | — | Segredo da curadoria agendada na Vercel ([publicação](README-dev.md#publicação-na-vercel)) |
+| `CRON_SECRET` | — | Só para a Vercel, hoje sem curadoria ([ADR-0018](docs/12-adrs.md)). No Kubernetes o worker agenda a coleta por `INGEST_CRON` |
 | `MODEL_PROVIDER` | `simulated` | `foundry` usa o modelo real e exige endpoint e deployment |
 | `MODEL_DAILY_CALL_LIMIT` | `500` | Teto diário de chamadas ao modelo |
 | `ARTICLE_READING` | `false` | Deixa o modelo ler o artigo, sem guardar. Desligado até aprovação de direitos |
@@ -335,16 +337,17 @@ Detalhes em [docs/09-seguranca-governanca.md](docs/09-seguranca-governanca.md). 
 
 ## Status e roadmap
 
-O **vertical slice 01** está implementado e testado localmente: curadoria automática, feed, notícia com proveniência, acontecimentos, briefing diário, comunidade, meetups, conhecimento, busca, administração de fontes, fila de curadoria, e a página de apresentação, que é a jornada de uma notícia em 3D. O estado de cada tarefa, com a evidência, está em [docs/16-plano-vertical-slice.md](docs/16-plano-vertical-slice.md).
+O **vertical slice 01** está implementado, testado e publicado no ambiente DEV do Kubernetes da empresa ([ADR-0020](docs/12-adrs.md)), com versões numeradas por tag `x.y.z`: curadoria automática, feed, notícia com proveniência, acontecimentos, briefing diário, comunidade, meetups, conhecimento, busca, administração de fontes, fila de curadoria, e a página de apresentação, que é a jornada de uma notícia em 3D. O estado de cada tarefa, com a evidência, está em [docs/16-plano-vertical-slice.md](docs/16-plano-vertical-slice.md).
 
 **Próximo ciclo**
 
-- [ ] Pipeline de CI no Azure DevOps com lint, typecheck, testes, build, auditoria de dependências e varredura de segredos
+- [x] Pipeline no Azure DevOps com lint, typecheck, testes, imagem e deploy no Kubernetes (DEV)
+- [ ] Auditoria de dependências e varredura de segredos no pipeline
 - [ ] Testes de navegador com Playwright e verificação de acessibilidade com axe
 - [ ] Experimentos e decisões com histórico imutável
 - [ ] Consumidor do outbox para notificações e reindexação, com retry e fila de falhas
 - [ ] Calibração dos limiares com amostra rotulada pelos curadores
-- [ ] Login corporativo com Microsoft Entra ID
+- [x] Login corporativo com Microsoft Entra ID
 - [ ] Observabilidade com OpenTelemetry, painel de jobs e alertas
 - [ ] Reagrupamento após correção de notícia e briefings semanal e mensal
 

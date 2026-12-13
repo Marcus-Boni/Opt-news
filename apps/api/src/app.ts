@@ -71,6 +71,9 @@ export async function buildApp(deps: RouteDeps & { logger?: boolean }): Promise<
       return typeof given === "string" && /^[\w-]{8,64}$/.test(given) ? given : randomUUID();
     },
     bodyLimit: 64 * 1024,
+    // Above Traefik's 90 s idle reuse of backend connections (Kubernetes, ADR-0020): with Fastify's 72 s the server
+    // can close a socket Traefik is about to reuse, and the client gets a sporadic 502.
+    keepAliveTimeout: 95_000,
     // shortcut: trusts proxies on private addresses (the platform ingress); pin the ingress addresses when hosting is
     // decided (Q-05). Trusting every hop, or a bare hop count, would let a client pick its own address via X-Forwarded-For.
     // On Vercel the edge replaces X-Forwarded-For with the real client address, so the first hop is trustworthy.
@@ -144,7 +147,8 @@ export async function buildApp(deps: RouteDeps & { logger?: boolean }): Promise<
       .send({ type: "about:blank", title: "Não encontrado", status: 404, requestId: req.id });
   });
 
-  app.get("/healthz", async () => ({ status: "ok" }));
+  // APP_VERSION comes from the image build (the pipeline's build number): tells which release is live.
+  app.get("/healthz", async () => ({ status: "ok", version: process.env.APP_VERSION || undefined }));
   app.get("/readyz", async (_req, reply) => {
     try {
       await deps.sql`SELECT 1`;

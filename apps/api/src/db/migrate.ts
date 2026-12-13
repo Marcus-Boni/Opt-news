@@ -49,6 +49,9 @@ if (import.meta.main) {
   if (!url) throw new Error("DATABASE_URL não definido");
   const sql = connect(url, 1);
   try {
+    // One connection (max 1), so this session lock covers every migration below: two deploys starting together (the
+    // Kubernetes initContainer) run one after the other instead of racing. Released when the connection closes.
+    await sql`SELECT pg_advisory_lock(hashtext('optnews.migrate'))`;
     const result = direction === "up" ? await migrateUp(sql) : await migrateDown(sql);
     console.log(
       direction === "up"
