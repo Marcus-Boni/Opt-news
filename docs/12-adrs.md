@@ -281,7 +281,7 @@
 - **Migrações no deploy:** um initContainer roda `migrate.ts up` antes da API subir. Um advisory lock no `migrate.ts` serializa dois deploys simultâneos. As migrações continuam aditivas (voltar a imagem não desfaz migração).
 - **Publicação por versão:** merge na `main` não publica. Uma tag `x.y.z` num commit da `main` dispara o pipeline YAML (lint, tipos, testes com Postgres descartável, build da imagem no registry, artefato com os manifestos), que recusa tag fora do formato ou fora da `main`. A imagem leva `<data.seq>-<x.y.z>`, e o `/healthz` responde a versão. Uma Release clássica aplica os manifestos e espera o rollout. É o mesmo modelo das outras aplicações da empresa.
 - **Namespace compartilhado:** prioridade baixa obrigatória, UID numérico, sem privilégio, raiz somente leitura, sem token da API do Kubernetes, `terminationGracePeriodSeconds` ≤ 30. Exposição por `Ingress` padrão com o Traefik do cluster e HTTPS: `https://opt-news-dev.optsolv.com.br`.
-- **Cota:** o namespace inteiro tem uma cota pequena de CPU e memória, e o Opt News (API e worker, 256Mi de limite cada, `--max-old-space-size` abaixo disso) ocupa o teto de limites. Por isso a estratégia é `Recreate`: um pod extra de rolling update estouraria a cota.
+- **Cota:** o namespace inteiro tem reserva (requests) de CPU e memória zero e um teto de limites para todos os sistemas juntos. O Opt News declara requests `0` e os limits definidos pelo administrador do cluster (API 100m/128Mi, worker 100m/192Mi, migração 250m/128Mi), com `--max-old-space-size` abaixo do limite de memória. A estratégia é `Recreate` e `revisionHistoryLimit: 3`, regras do namespace (atualizado em 14/12/2026).
 - **Configuração:** o ConfigMap tem só valores não sensíveis. Banco, IDs do Entra, segredos e chaves BYOK vão para um Secret criado do `.env` local por script, sem passar pelo Git nem pelo Azure DevOps.
 - **Modelo real:** `MODEL_PROVIDER=foundry`. O teto `MODEL_DAILY_CALL_LIMIT` continua valendo, e os recibos idempotentes (`content.model_receipts`) evitam chamada repetida.
 - **Ambiente "como produção":** `NODE_ENV=production`, então valem as travas do `config.ts`: login Entra obrigatório, `WEB_ORIGIN` https e banco com `sslmode=verify-full`. O banco é o mesmo da ADR-0016.
@@ -290,7 +290,7 @@
 - **Infraestrutura fora do repositório público:** os manifestos, o pipeline e o guia de operação ficam em `devops/`, só no repositório interno do Azure DevOps. A cópia pública no GitHub recebe o resto.
 
 **Riscos e limites:**
-- O Opt News ocupa o teto de limites da cota do namespace compartilhado. Outro sistema no mesmo namespace precisa de cota maior (administrador do cluster).
+- O namespace é compartilhado e sem reserva de CPU e memória: sob pressão do nó, os pods do `dev` (prioridade baixa) são os primeiros a sair.
 - Deploy com `Recreate` deixa o site alguns segundos fora do ar.
 - Namespace compartilhado: quem o administra consegue ler o Secret. Para produção, namespace próprio e segredo em Key Vault.
 - O IP do cliente que chega à API depende de como o LoadBalancer do Traefik repassa o tráfego. Se for o IP do nó, visitantes anônimos dividem o mesmo limite de requisições (membros logados contam por conta).

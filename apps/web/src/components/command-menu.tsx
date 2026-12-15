@@ -1,8 +1,7 @@
 // ⌘K / Ctrl+K: jump to any area, start a frequent task, or send what was typed to the unified search.
-import { BookOpen, CalendarDays, CornerDownLeft, Newspaper, Search, Sparkles } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { CornerDownLeft, Newspaper, Sparkles } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button } from "@/components/ui/button";
 import {
   Command,
   CommandDialog,
@@ -16,7 +15,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { useApi } from "@/api";
 import { hrefFor } from "@/format";
-import { Icon, type IconName } from "@/ui";
+import { BookOpen, CalendarDays, Search, MotionButton } from "@/components/animate-ui/icons";
 
 const HIT_ICON = { story: Newspaper, insight: BookOpen, meetup: CalendarDays } as const;
 const HIT_KIND = { story: "Notícia", insight: "Insight", meetup: "Meetup" } as const;
@@ -34,7 +33,7 @@ function useSettled(value: string, ms = 250) {
 export interface NavEntry {
   to: string;
   label: string;
-  icon: IconName;
+  icon: typeof Search;
 }
 
 /** A task the palette can start: open a page in a given state, or act in place (the theme). */
@@ -49,19 +48,28 @@ export function CommandMenu({ entries, actions = [] }: { entries: NavEntry[]; ac
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
-        setOpen((o) => !o);
+        if (e.repeat) return;
+        if (!open) {
+          const active = document.activeElement;
+          returnFocus.current = active instanceof HTMLElement && active !== document.body ? active : trigger.current;
+        }
+        setOpen(!open);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [open]);
 
   const go = (to: string) => {
+    // The shell moves focus to the new page. Dismissing the palette should instead restore its invoker.
+    if (new URL(to, window.location.href).pathname !== window.location.pathname) returnFocus.current = null;
     setOpen(false);
     setQuery("");
     navigate(to);
@@ -73,24 +81,39 @@ export function CommandMenu({ entries, actions = [] }: { entries: NavEntry[]; ac
 
   return (
     <>
-      <Button
+      <MotionButton
+        ref={trigger}
+        aria-label="Buscar no Opt News"
+        aria-description="Notícias, insights e meetups"
+        aria-keyshortcuts="Control+k Meta+k"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         variant="outline"
         className="h-9 min-w-0 max-w-sm flex-1 shrink justify-start gap-2 text-muted-foreground sm:w-72 sm:flex-none"
-        onClick={() => setOpen(true)}
+        onClick={(event) => {
+          returnFocus.current = event.currentTarget;
+          setOpen(true);
+        }}
       >
         <Search data-icon="inline-start" />
-        <span className="truncate">Buscar notícias, insights, meetups…</span>
+        <span className="sm:hidden">Buscar…</span>
+        <span className="hidden sm:inline">Buscar no Opt News</span>
         <Kbd className="ml-auto hidden sm:inline-flex">Ctrl K</Kbd>
-      </Button>
+      </MotionButton>
       <CommandDialog
+        className="max-sm:top-[max(1rem,env(safe-area-inset-top))]"
         open={open}
         onOpenChange={setOpen}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          returnFocus.current?.focus({ preventScroll: true });
+        }}
         title="Busca rápida"
         description="Vá para uma área ou pesquise em todo o Opt News"
       >
         <Command>
           <CommandInput placeholder="Digite um termo ou uma área…" value={query} onValueChange={setQuery} />
-          <CommandList>
+          <CommandList className="max-sm:max-h-[min(22rem,calc(100dvh-7rem))] [&_[cmdk-item]]:min-h-9 max-sm:[&_[cmdk-item]]:min-h-10">
             <CommandEmpty>Nada encontrado.</CommandEmpty>
             {hits.length > 0 && (
               <CommandGroup heading="Conteúdo">
@@ -146,7 +169,7 @@ export function CommandMenu({ entries, actions = [] }: { entries: NavEntry[]; ac
             <CommandGroup heading="Ir para">
               {entries.map((e) => (
                 <CommandItem key={e.to} value={e.label} onSelect={() => go(e.to)}>
-                  <Icon name={e.icon} />
+                  <e.icon />
                   {e.label}
                 </CommandItem>
               ))}

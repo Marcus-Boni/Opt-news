@@ -157,8 +157,8 @@ function Conversation({ conversation: { target, entries } }: { conversation: Con
   );
   return (
     <li data-spotlight className="surface flex flex-col gap-4 rounded-2xl p-5">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
           <p className="text-xs font-medium text-muted-foreground">{KIND[target.type]}</p>
           <h3 className="mt-1 text-[1.0625rem] leading-snug font-semibold tracking-[-0.015em] text-balance">
             {target.type === "story" ? <StoryPreview id={target.id}>{title}</StoryPreview> : title}
@@ -169,7 +169,7 @@ function Conversation({ conversation: { target, entries } }: { conversation: Con
               <>
                 <Dot />
                 <span>
-                  última <Time iso={latest.comment.createdAt} />
+                  último comentário <Time iso={latest.comment.createdAt} />
                 </span>
               </>
             )}
@@ -195,7 +195,7 @@ function Conversation({ conversation: { target, entries } }: { conversation: Con
           </li>
         ))}
       </ol>
-      <Button asChild variant="link" size="sm" className="self-start text-xs">
+      <Button asChild variant="link" size="sm" className="h-9 self-start px-0 text-sm">
         <Link to={href}>{entries.length > 2 ? `Ver as ${entries.length} mensagens` : "Abrir a conversa"}</Link>
       </Button>
     </li>
@@ -209,6 +209,16 @@ export function Community() {
     <Page
       title="Comunidade"
       subtitle="O que o time está discutindo sobre as notícias, os meetups e os aprendizados."
+      actions={
+        me.can.contribute && (
+          <Button asChild variant="outline" className="xl:hidden">
+            <a href="#indicar-url">
+              <Link2 data-icon="inline-start" />
+              Indicar link
+            </a>
+          </Button>
+        )
+      }
       rail={
         <Section title="Indicar link">
           {me.can.contribute ? (

@@ -1,28 +1,6 @@
 // Shared building blocks on shadcn/ui and the Optsolv tokens. Every string from the API is rendered as React text,
 // never as markup. Pages import from here so the app speaks one visual language.
-import {
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  ArrowUpRight,
-  BookOpen,
-  CalendarDays,
-  Compass,
-  House,
-  ListChecks,
-  LogOut,
-  type LucideIcon,
-  Menu,
-  MessagesSquare,
-  Plus,
-  Radar,
-  RotateCw,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  TriangleAlert,
-  X,
-} from "lucide-react";
+import { ArrowUpRight, RotateCw, Sparkles, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 import { OptsolvSymbol } from "@/components/brand/optsolv";
@@ -35,6 +13,7 @@ import {
   BreadcrumbList,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { ArrowRight, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import {
   Empty as EmptyBox,
@@ -54,36 +33,9 @@ import { formatDateTime, relativeTime } from "./format.ts";
 
 export { ChevronTrail as Trail, type TrailItem } from "@/components/chevron-trail";
 
-const ICONS = {
-  home: House,
-  radar: Radar,
-  explore: Compass,
-  community: MessagesSquare,
-  meetups: CalendarDays,
-  knowledge: BookOpen,
-  search: Search,
-  admin: SlidersHorizontal,
-  curation: ListChecks,
-  external: ArrowUpRight,
-  logout: LogOut,
-  menu: Menu,
-  close: X,
-  up: ArrowUp,
-  plus: Plus,
-  back: ArrowLeft,
-} satisfies Record<string, LucideIcon>;
-
-export type IconName = keyof typeof ICONS;
-
 /** Selected state of a toggle or segmented control: neutral and solid, like the active tab (orange is for actions). */
 export const SELECTED =
   "data-[state=on]:border-foreground data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90";
-
-/** Named app icons (lucide). Inside a Button, prefer the lucide component with `data-icon`. */
-export function Icon({ name, className, ...rest }: { name: IconName; className?: string; "data-icon"?: string }) {
-  const Glyph = ICONS[name];
-  return <Glyph aria-hidden="true" className={className} {...rest} />;
-}
 
 /** The product mark: the Optsolv chevrons in brand orange. */
 export function Mark({ className = "size-6" }: { className?: string }) {
@@ -381,12 +333,12 @@ function EmptyMark() {
 /** An empty block's next step: one quiet button that leads somewhere useful. */
 export function NextStep({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Button asChild variant="outline" size="sm" className="mt-1">
+    <MotionButton asChild variant="outline" size="sm" className="mt-1">
       <Link to={to}>
         {children}
         <ArrowRight data-icon="inline-end" />
       </Link>
-    </Button>
+    </MotionButton>
   );
 }
 
@@ -494,11 +446,11 @@ export function Page({
           </BreadcrumbList>
         </Breadcrumb>
       )}
-      <header data-reveal className="mb-10 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+      <header data-reveal className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3 sm:mb-8">
         <div className="min-w-0">
           <h1
             data-title
-            className="text-[2rem] leading-[1.05] font-bold tracking-[-0.035em] sm:text-[2.5rem] lg:text-[2.75rem]"
+            className="wrap-anywhere text-[2rem] leading-[1.05] font-bold tracking-[-0.035em] sm:text-[2.5rem] lg:text-[2.75rem]"
           >
             {title}
           </h1>

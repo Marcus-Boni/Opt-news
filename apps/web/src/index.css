@@ -210,7 +210,12 @@
     caret-color: var(--brand);
   }
   html:has([data-sticky-filters]) {
-    scroll-padding-top: 10rem;
+    scroll-padding-top: 12rem;
+  }
+  @media (width < 48rem) {
+    html {
+      scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+    }
   }
   /* In-page anchors land below the sticky 56px header. */
   :where([id]) {

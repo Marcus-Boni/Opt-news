@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { type FormEvent, useState } from "react";
 import { useParams } from "react-router";
 import { Link } from "@/link";
+import { BookOpen, Plus, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import {
@@ -31,7 +32,6 @@ import {
   ExternalLink,
   Fact,
   Facts,
-  Icon,
   Loading,
   Page,
   Pill,
@@ -218,10 +218,10 @@ function AddMaterial({ meetup, onSaved }: { meetup: MeetupDetail; onSaved: (m: M
   };
   if (!open) {
     return (
-      <Button type="button" variant="secondary" className="mt-4" onClick={() => setOpen(true)}>
-        <Icon name="plus" data-icon="inline-start" />
+      <MotionButton type="button" variant="secondary" className="mt-4" onClick={() => setOpen(true)}>
+        <Plus data-icon="inline-start" />
         Adicionar material
-      </Button>
+      </MotionButton>
     );
   }
   return (
@@ -372,12 +372,12 @@ export function MeetupPage() {
                 : `${plural(m.insights.length, "insight registrado", "insights registrados")} a partir desta sessão, no fim da cadeia acima.`}
             </p>
             {me.can.contribute && (
-              <Button asChild variant="secondary" className="mt-4">
+              <MotionButton asChild variant="secondary" className="mt-4">
                 <Link to={`/conhecimento/novo?meetup=${m.id}`}>
-                  <Icon name="knowledge" data-icon="inline-start" />
+                  <BookOpen data-icon="inline-start" />
                   Registrar aprendizado
                 </Link>
-              </Button>
+              </MotionButton>
             )}
           </Section>
         </>

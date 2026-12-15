@@ -64,7 +64,7 @@ export function EvidenceBadge({ evidence }: { evidence: Story["evidence"] }) {
   }
   return (
     <Hint label="Relatado por uma única fonte até o momento">
-      <span className="relative z-10 cursor-default text-muted-foreground/80">Fonte única</span>
+      <span className="relative z-10 cursor-default text-muted-foreground">Fonte única</span>
     </Hint>
   );
 }
@@ -74,21 +74,25 @@ export function StoryRow({
   topicLabel,
   lead = false,
   inEvent = false,
+  compact = false,
+  grouped = false,
 }: {
   story: Story;
   topicLabel: (slug: string) => string;
   lead?: boolean;
   /** Inside the event page the coverage link would point at the page itself. */
   inEvent?: boolean;
+  compact?: boolean;
+  grouped?: boolean;
 }) {
   const { counts } = story;
   const coverage = !inEvent && story.event && story.event.coverage > 1 ? story.event : null;
   const activity = [
-    { n: counts.comments, icon: MessageSquare, one: "comentário", many: "comentários" },
-    { n: counts.proposals, icon: CalendarDays, one: "pauta", many: "pautas" },
-    { n: counts.insights, icon: Lightbulb, one: "insight", many: "insights" },
+    { n: counts.comments, icon: MessageSquare, anchor: "discussao", one: "comentário", many: "comentários" },
+    { n: counts.proposals, icon: CalendarDays, anchor: "caminho", one: "pauta", many: "pautas" },
+    { n: counts.insights, icon: Lightbulb, anchor: "caminho", one: "insight", many: "insights" },
   ].filter((a) => a.n > 0);
-  const Heading = lead ? "h2" : "h3";
+  const Heading = lead ? "h2" : grouped ? "h4" : "h3";
   // Only the row being opened carries the shared name, so its headline morphs into the story page's title.
   const opening = useViewTransitionState(`/noticias/${story.id}`);
   return (
@@ -98,11 +102,12 @@ export function StoryRow({
       data-spotlight={lead ? undefined : "fill"}
       className={cn(
         "group/row relative rounded-xl",
-        lead ? "pb-2" : "-mx-4 border-b border-border/60 px-4 py-5 last:border-b-0",
+        lead ? "pb-2" : "-mx-4 border-b border-border/60 px-4 last:border-b-0",
+        !lead && (compact ? "py-3" : "py-5"),
       )}
     >
       <div className="flex items-start justify-between gap-4">
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        <p className="flex min-w-0 flex-wrap items-center wrap-anywhere gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {story.topics[0] && <span className="font-semibold text-foreground/80">{topicLabel(story.topics[0])}</span>}
           {story.topics[0] && <Dot />}
           <span className="font-medium text-foreground/80">{story.source.name}</span>
@@ -116,9 +121,13 @@ export function StoryRow({
       </div>
       <Heading
         className={cn(
-          "mt-2 font-bold tracking-[-0.025em] text-balance text-foreground",
+          "mt-2 font-bold tracking-[-0.025em] wrap-anywhere text-balance text-foreground",
           opening && "vt-story-title",
-          lead ? "text-[2rem] leading-[1.08] tracking-[-0.035em] sm:text-[2.75rem]" : "text-[1.1875rem] leading-snug",
+          compact
+            ? "mt-1 text-[1.0625rem] leading-snug font-semibold"
+            : lead
+              ? "text-[2rem] leading-[1.08] tracking-[-0.035em] sm:text-[2.75rem]"
+              : "text-[1.1875rem] leading-snug",
         )}
       >
         <Link
@@ -134,7 +143,7 @@ export function StoryRow({
           />
         )}
       </Heading>
-      {story.summary ? (
+      {story.summary && !compact ? (
         <div className="mt-2.5 flex flex-col items-start gap-1.5">
           {story.aiGenerated && <AiTag>Resumo</AiTag>}
           <p
@@ -150,21 +159,25 @@ export function StoryRow({
         <p className="mt-2 text-sm text-muted-foreground">Resumo retirado junto com a notícia.</p>
       ) : null}
       {(activity.length > 0 || coverage) && (
-        <div className="relative z-10 mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+        <div className="relative z-10 mt-2 flex flex-wrap items-center gap-x-4 gap-y-0 text-xs text-muted-foreground">
           {coverage && (
             <Link
               to={`/acontecimentos/${coverage.id}`}
-              className="inline-flex items-center gap-1.5 font-medium text-brand-text hover:underline"
+              className="inline-flex min-h-9 items-center gap-1.5 font-medium text-brand-text hover:underline"
             >
               <Layers className="size-3.5" aria-hidden="true" />
               {plural(coverage.coverage, "cobertura", "coberturas")} deste acontecimento
             </Link>
           )}
           {activity.map((a) => (
-            <span key={a.one} className="tabular inline-flex items-center gap-1.5">
+            <Link
+              key={a.one}
+              to={`/noticias/${story.id}#${a.anchor}`}
+              className="tabular inline-flex min-h-9 items-center gap-1.5 hover:text-brand-text hover:underline"
+            >
               <a.icon className="size-3.5" aria-hidden="true" />
               {plural(a.n, a.one, a.many)}
-            </span>
+            </Link>
           ))}
         </div>
       )}

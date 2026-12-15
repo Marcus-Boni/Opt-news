@@ -1,11 +1,11 @@
 // Conhecimento: insights with the reference chain back to the news, proposals and meetups they came from.
 import type { Insight } from "@optnews/contracts";
 import { toast } from "sonner";
-import { Plus } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Link } from "@/link";
 import { Chevron } from "@/components/chevron-trail";
+import { Plus, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -76,6 +76,9 @@ export function Library() {
   const insights = useApi("listInsights");
   const [params, setParams] = useSearchParams();
   const filter = FILTERS.find((f) => f.value === params.get("estado"))?.value ?? "all";
+  const setFilter = (value: string) => {
+    if (value) setParams(value === "all" ? {} : { estado: value }, { replace: true });
+  };
   return (
     <Page
       title="Conhecimento"
@@ -94,45 +97,70 @@ export function Library() {
           emptyAction={me.can.contribute && <NextStep to="/conhecimento/novo">Registrar insight</NextStep>}
         >
           {(all) => {
+            const options = FILTERS.map((f) => ({
+              ...f,
+              count: f.value === "all" ? all.length : all.filter((i) => i.status === f.value).length,
+            }));
             const list = filter === "all" ? all : all.filter((i) => i.status === filter);
             return (
               <>
                 {/* The library's own toolbar: what to show, and the one action, both on the content column. */}
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <Select value={filter} onValueChange={setFilter}>
+                    <SelectTrigger aria-label="Filtrar por estado" className="h-9! w-full sm:hidden">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {options.map((f) => (
+                          <SelectItem key={f.value} value={f.value}>
+                            {f.label} ({f.count})
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                   <ToggleGroup
+                    className="hidden sm:flex"
                     type="single"
                     variant="outline"
                     spacing={0}
                     value={filter}
-                    onValueChange={(v) => v && setParams(v === "all" ? {} : { estado: v }, { replace: true })}
+                    onValueChange={setFilter}
                     aria-label="Filtrar por estado"
                   >
-                    {FILTERS.map((f) => (
+                    {options.map((f) => (
                       <ToggleGroupItem key={f.value} value={f.value} className={`h-9 px-3 ${SELECTED}`}>
                         {f.label}
-                        <span className="tabular ml-1.5 text-xs opacity-70">
-                          {f.value === "all" ? all.length : all.filter((i) => i.status === f.value).length}
-                        </span>
+                        <span className="tabular ml-1.5 text-xs opacity-70">{f.count}</span>
                       </ToggleGroupItem>
                     ))}
                   </ToggleGroup>
                   {me.can.contribute && (
-                    <Button asChild>
+                    <MotionButton asChild>
                       <Link to="/conhecimento/novo">
                         <Plus data-icon="inline-start" />
                         Registrar insight
                       </Link>
-                    </Button>
+                    </MotionButton>
                   )}
                 </div>
                 {list.length === 0 ? (
-                  <Empty>Nenhum insight neste estado.</Empty>
+                  <Empty
+                    action={
+                      <Button variant="outline" onClick={() => setFilter("all")}>
+                        Ver todos os insights
+                      </Button>
+                    }
+                  >
+                    Nenhum insight neste estado.
+                  </Empty>
                 ) : (
                   <ul className="divide-y">
                     {list.map((i) => (
                       // The title link stretches over the row, so the whole entry is one target with a short name.
                       <li key={i.id} data-spotlight="fill" className="-mx-4 rounded-xl px-4 py-5">
-                        <h2 className="text-[1.0625rem] leading-snug font-semibold tracking-[-0.015em]">
+                        <h2 className="wrap-anywhere text-[1.0625rem] leading-snug font-semibold tracking-[-0.015em]">
                           <Link
                             to={`/conhecimento/${i.id}`}
                             className="underline-offset-4 after:absolute after:inset-0 hover:underline"

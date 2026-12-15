@@ -151,7 +151,25 @@ const router = createBrowserRouter([
                     prime("recentDiscussions"),
                   ),
               },
-              { path: "explorar", lazy: page(() => import("./pages/explore.tsx"), "Explore"), loader: exploreLoader },
+              {
+                path: "explorar",
+                lazy: page(() => import("./pages/explore.tsx"), "Explore"),
+                loader: exploreLoader,
+                shouldRevalidate: ({ currentUrl, nextUrl, defaultShouldRevalidate }) => {
+                  // Switching between headlines and summaries only changes presentation.
+                  if (
+                    currentUrl.pathname === nextUrl.pathname &&
+                    currentUrl.searchParams.get("vista") !== nextUrl.searchParams.get("vista")
+                  ) {
+                    const before = new URLSearchParams(currentUrl.search);
+                    const after = new URLSearchParams(nextUrl.search);
+                    before.delete("vista");
+                    after.delete("vista");
+                    if (before.toString() === after.toString()) return false;
+                  }
+                  return defaultShouldRevalidate;
+                },
+              },
               {
                 path: "radar",
                 lazy: page(() => import("./pages/radar.tsx"), "RadarPage"),

@@ -1,3 +1,4 @@
+import { CalendarDays, History as HistoryIcon, MessagesSquare } from "lucide-react";
 import type { Proposal } from "@optnews/contracts";
 import { LayoutGroup, motion } from "motion/react";
 import { toast } from "sonner";
@@ -5,6 +6,7 @@ import { type FormEvent, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import SmoothTab from "@/components/kokonutui/smooth-tab";
 import { DateTimePicker } from "@/components/date-time-picker";
+import { Plus, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -16,7 +18,7 @@ import { isoToSaoPauloInput, saoPauloInputToIso } from "../format.ts";
 import { ProposalItem } from "../proposal.tsx";
 import { useMe } from "../session.tsx";
 import { SessionLine } from "../session-line.tsx";
-import { Async, Icon, NextStep, Page, ProblemNote, useScrollToHash } from "../ui.tsx";
+import { Async, NextStep, Page, ProblemNote, useScrollToHash } from "../ui.tsx";
 
 function ManualProposalForm({ onCreated, onCancel }: { onCreated: () => void; onCancel: () => void }) {
   const create = useAction();
@@ -113,10 +115,10 @@ function Proposals({ startCreating = false }: { startCreating?: boolean }) {
   return (
     <>
       {me.can.contribute && !creating && (
-        <Button type="button" className="mb-6" onClick={() => setCreating(true)}>
-          <Icon name="plus" data-icon="inline-start" />
+        <MotionButton type="button" className="mb-6" onClick={() => setCreating(true)}>
+          <Plus data-icon="inline-start" />
           Nova pauta
-        </Button>
+        </MotionButton>
       )}
       {creating && (
         <ManualProposalForm
@@ -364,10 +366,10 @@ function Agenda({ proposalId }: { proposalId: string }) {
   return (
     <>
       {me.can.organize && !scheduling && (
-        <Button type="button" className="mb-6" onClick={() => setScheduling(true)}>
-          <Icon name="plus" data-icon="inline-start" />
+        <MotionButton type="button" className="mb-6" onClick={() => setScheduling(true)}>
+          <Plus data-icon="inline-start" />
           Agendar sessão
-        </Button>
+        </MotionButton>
       )}
       {me.can.organize && scheduling && (
         <ScheduleForm
@@ -428,15 +430,15 @@ function History() {
 }
 
 const TABS = [
-  ["propostas", "Propostas"],
-  ["agenda", "Agenda"],
-  ["historico", "Histórico"],
+  ["propostas", "Propostas", MessagesSquare],
+  ["agenda", "Agenda", CalendarDays],
+  ["historico", "Histórico", HistoryIcon],
 ] as const;
 
 // SmoothTab is drawn for short demo panels; these turn it into page sections: tabs at the start, no frame around the
 // panel (the forms inside are cards), selectable text, pinch-zoom kept, and a 4px inset so focus rings are not clipped.
 const TAB_LAYOUT =
-  "max-w-none gap-6 [&>div:first-child]:justify-start [&>div:last-child]:-m-1 [&>div:last-child]:rounded-none [&>div:last-child]:border-0 [&>div:last-child]:bg-transparent [&>div:last-child]:touch-auto [&>div:last-child]:select-text [&_[role=tabpanel]]:min-h-0 [&_[role=tabpanel]]:p-0";
+  "max-w-none gap-5 max-sm:[&>div:first-child_svg]:hidden [&>div:first-child]:justify-start [&>div:last-child]:-m-1 [&>div:last-child]:rounded-none [&>div:last-child]:border-0 [&>div:last-child]:bg-transparent [&>div:last-child]:touch-auto [&>div:last-child]:select-text [&_[role=tabpanel]]:min-h-0 [&_[role=tabpanel]]:p-0";
 
 export function Meetups() {
   const [params, setParams] = useSearchParams();
@@ -450,10 +452,7 @@ export function Meetups() {
       <History />
     );
   return (
-    <Page
-      title="Meetups"
-      subtitle="Notícias viram pautas; as mais votadas viram sessões; cada sessão deixa registro e aprendizados."
-    >
+    <Page title="Meetups" subtitle="Vote nas pautas, acompanhe a agenda e consulte os materiais dos encontros.">
       <SmoothTab
         label="Seções de meetups"
         className={TAB_LAYOUT}
@@ -461,7 +460,8 @@ export function Meetups() {
         activeTextColor="text-background"
         value={tab}
         onChange={(key) => setParams({ aba: key })}
-        items={TABS.map(([key, title]) => ({
+        items={TABS.map(([key, title, icon]) => ({
+          icon,
           id: key,
           title,
           // Only the open tab mounts (one request at a time). Swiping the content is off: a drag there selects text

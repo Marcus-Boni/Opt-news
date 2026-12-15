@@ -3,7 +3,7 @@
 // (marked as AI): full when it is today's, a compact line that says its age when it is not. Then the latest stories,
 // and in the rail what the team is doing with the news.
 import type { Briefing, StoryCard } from "@optnews/contracts";
-import { ArrowRight, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
@@ -11,6 +11,7 @@ import { lazy, Suspense, useRef } from "react";
 import { Link } from "@/link";
 import { OptsolvSymbol } from "@/components/brand/optsolv";
 import SplitText from "@/components/SplitText";
+import { ArrowRight, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import { reducedMotion } from "@/motion";
 import { useApi } from "../api.ts";
@@ -44,7 +45,7 @@ function Cover({ story, topicLabel }: { story: StoryCard; topicLabel: (slug: str
       data-reveal
       className="surface relative isolate mb-10 grid overflow-hidden rounded-3xl lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)] xl:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]"
     >
-      <div className="min-w-0 p-6 sm:p-10">
+      <div className="min-w-0 p-5 sm:p-10">
         <StoryRow story={story} topicLabel={topicLabel} lead />
       </div>
       <div
@@ -79,12 +80,12 @@ function StalePanorama({ briefing }: { briefing: Briefing }) {
           O último é de {formatDay(`${briefing.date}T12:00:00-03:00`)}, gerado {relativeTime(briefing.generatedAt)}.
         </p>
       </div>
-      <Button asChild variant="secondary" size="sm">
+      <MotionButton asChild variant="secondary" size="sm">
         <Link to={`/briefings/${briefing.date}`}>
           Ler o último briefing
           <ArrowRight data-icon="inline-end" />
         </Link>
-      </Button>
+      </MotionButton>
     </section>
   );
 }
@@ -146,12 +147,12 @@ function Panorama({ briefing }: { briefing: Briefing }) {
         </p>
       )}
       <div className="mt-7 flex flex-wrap gap-2">
-        <Button asChild>
+        <MotionButton asChild>
           <Link to={`/briefings/${briefing.date}`}>
             Ler o briefing completo
             <ArrowRight data-icon="inline-end" />
           </Link>
-        </Button>
+        </MotionButton>
         <Button asChild variant="secondary">
           <Link to="/radar">Radar dos últimos 30 dias</Link>
         </Button>
@@ -239,12 +240,12 @@ export function Home() {
       title="Briefing"
       subtitle={`${today.charAt(0).toUpperCase()}${today.slice(1)} · horário de Brasília`}
       actions={
-        <Button asChild variant="outline" size="sm">
+        <MotionButton asChild variant="outline" size="sm" className="h-9">
           <Link to="/radar">
             Últimos 30 dias
             <ArrowRight data-icon="inline-end" />
           </Link>
-        </Button>
+        </MotionButton>
       }
       rail={rail}
       hero={lead && <Cover story={lead} topicLabel={label} />}

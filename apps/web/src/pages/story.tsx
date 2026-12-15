@@ -3,7 +3,7 @@
 import type { StoryDetail } from "@optnews/contracts";
 import { ArrowUpRight, BookOpen, BookOpenText, CalendarPlus, MessageSquare, Vote } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { Link } from "@/link";
 import { cn } from "@/lib/utils";
 import { type ChainStep, ChainStrip, ValueChain } from "@/components/value-chain";
@@ -259,6 +259,7 @@ export function StoryPage() {
   const story = useApi("getStory", { params: { id } });
   const [proposing, setProposing] = useState(false);
   const [reading, setReading] = useReadingMode();
+  const { hash } = useLocation();
   useScrollToHash(story.data !== undefined);
 
   if (!story.data) {
@@ -306,7 +307,7 @@ export function StoryPage() {
 
       {/* The headline is the shared element of the list → story transition, so it is not part of the arrival. */}
       <header className={cn("max-w-3xl", reading && "mx-auto max-w-[42rem]")}>
-        <h1 className="vt-story-title text-[2rem] leading-[1.1] font-bold tracking-[-0.035em] text-balance sm:text-[2.75rem]">
+        <h1 className="vt-story-title text-[2rem] leading-[1.1] font-bold tracking-[-0.035em] wrap-anywhere text-balance sm:text-[2.75rem]">
           {s.headline}
         </h1>
         {s.status !== "published" && (
@@ -348,29 +349,31 @@ export function StoryPage() {
           </p>
         </div>
         {/* Long source hosts wrap instead of pushing the page sideways on a phone. */}
-        <Button
-          asChild
-          data-reveal
-          variant="outline"
-          className="mt-5 h-auto min-h-9 max-w-full shrink py-2 whitespace-normal"
-        >
-          <a href={s.originalUrl} target="_blank" rel="noopener noreferrer">
-            Ler na fonte original ({hostOf(s.originalUrl)})
-            <ArrowUpRight data-icon="inline-end" />
-            <span className="sr-only">(abre em nova aba)</span>
-          </a>
-        </Button>
-        <Button
-          type="button"
-          data-reveal
-          variant="ghost"
-          aria-pressed={reading}
-          onClick={() => setReading(!reading)}
-          className="mt-5 ml-2 aria-pressed:bg-muted"
-        >
-          <BookOpenText data-icon="inline-start" />
-          {reading ? "Sair do modo leitura" : "Modo leitura"}
-        </Button>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <Button
+            asChild
+            data-reveal
+            variant="outline"
+            className="h-auto min-h-9 max-w-full shrink py-2 whitespace-normal"
+          >
+            <a href={s.originalUrl} target="_blank" rel="noopener noreferrer">
+              Ler na fonte original ({hostOf(s.originalUrl)})
+              <ArrowUpRight data-icon="inline-end" />
+              <span className="sr-only">(abre em nova aba)</span>
+            </a>
+          </Button>
+          <Button
+            type="button"
+            data-reveal
+            variant="ghost"
+            aria-pressed={reading}
+            onClick={() => setReading(!reading)}
+            className="aria-pressed:bg-muted"
+          >
+            <BookOpenText data-icon="inline-start" />
+            {reading ? "Sair do modo leitura" : "Modo leitura"}
+          </Button>
+        </div>
       </header>
 
       <Separator className="my-9" />
@@ -508,11 +511,14 @@ export function StoryPage() {
         </div>
 
         <aside
-          hidden={reading}
+          hidden={reading && hash !== "#caminho"}
           aria-label="Relevância, desdobramentos e proveniência"
           // Below xl the rail drops under the discussion: on a phone the conversation comes right after the summary.
           data-rail
-          className="flex min-w-0 flex-col gap-5 max-xl:order-last xl:col-start-2 xl:row-span-2 xl:row-start-1"
+          className={cn(
+            "flex min-w-0 flex-col gap-5",
+            reading ? "order-last" : "max-xl:order-last xl:col-start-2 xl:row-span-2 xl:row-start-1",
+          )}
         >
           <Section title="Caminho desta notícia" id="caminho">
             <ValueChain label="Onde esta notícia está no caminho até o conhecimento" steps={chain} />

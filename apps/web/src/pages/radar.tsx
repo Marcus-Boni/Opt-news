@@ -3,12 +3,13 @@
 // (honest empty state naming the nearest weak signal), MMR story diversity, channel breakdown, topic acceleration,
 // grounded Markdown export and Optsolv memory.
 import type { RadarResponse, SourceKind, TopicDelta } from "@optnews/contracts";
-import { ArrowRight, Check, Copy, ListFilter, Minus, ShieldCheck, TrendingDown, TrendingUp } from "lucide-react";
+import { Check, Copy, ListFilter, Minus, ShieldCheck, TrendingDown, TrendingUp } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import CountUp from "@/components/CountUp";
 import { Badge } from "@/components/ui/badge";
+import { ArrowRight, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -243,12 +244,12 @@ export function RadarPage() {
             {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
             {copied ? "Copiado" : "Copiar resumo"}
           </Button>
-          <Button asChild variant="outline" size="sm">
+          <MotionButton asChild variant="outline" size="sm">
             <Link to="/briefings/latest?tipo=monthly">
               Briefing mensal
               <ArrowRight data-icon="inline-end" />
             </Link>
-          </Button>
+          </MotionButton>
         </div>
       }
       rail={rail}

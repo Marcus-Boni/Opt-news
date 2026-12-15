@@ -8,6 +8,19 @@ import { Outlet, ScrollRestoration, useLocation } from "react-router";
 import { Link, NavLink } from "@/link";
 import { cn } from "@/lib/utils";
 import { type CommandAction, CommandMenu, type NavEntry } from "@/components/command-menu";
+import {
+  IconMotion,
+  House,
+  Radar,
+  Compass,
+  Search,
+  MessageSquareText,
+  CalendarDays,
+  BookOpen,
+  SlidersHorizontal,
+  ClipboardCheck,
+  Plus,
+} from "@/components/animate-ui/icons";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -42,30 +55,29 @@ import { useSmoothScroll } from "@/motion";
 import { type ThemeChoice, useTheme } from "@/theme";
 import { ROLE_LABEL } from "./format.ts";
 import { useMe, useSession } from "./session.tsx";
-import { Hint, Icon, Mark } from "./ui.tsx";
+import { Hint, Mark } from "./ui.tsx";
 
-const GROUPS: { label: string; items: NavEntry[] }[] = [
+const home = { to: "/", label: "Início", icon: House };
+const explore = { to: "/explorar", label: "Explorar", icon: Compass };
+const meetups = { to: "/meetups", label: "Meetups", icon: CalendarDays };
+const community = { to: "/comunidade", label: "Comunidade", icon: MessageSquareText };
+const knowledge = { to: "/conhecimento", label: "Conhecimento", icon: BookOpen };
+const TABS = [home, explore, meetups, community, knowledge];
+const GROUPS = [
   {
     label: "Notícias",
     items: [
-      { to: "/", label: "Início", icon: "home" },
-      { to: "/radar", label: "Últimos 30 dias", icon: "radar" },
-      { to: "/explorar", label: "Explorar", icon: "explore" },
-      { to: "/busca", label: "Busca", icon: "search" },
+      home,
+      { to: "/radar", label: "Últimos 30 dias", icon: Radar },
+      explore,
+      { to: "/busca", label: "Busca", icon: Search },
     ],
   },
-  {
-    label: "Colaboração",
-    items: [
-      { to: "/comunidade", label: "Comunidade", icon: "community" },
-      { to: "/meetups", label: "Meetups", icon: "meetups" },
-      { to: "/conhecimento", label: "Conhecimento", icon: "knowledge" },
-    ],
-  },
+  { label: "Colaboração", items: [community, meetups, knowledge] },
 ];
 const CURATION: NavEntry[] = [
-  { to: "/curadoria", label: "Curadoria", icon: "curation" },
-  { to: "/admin", label: "Administração", icon: "admin" },
+  { to: "/curadoria", label: "Curadoria", icon: ClipboardCheck },
+  { to: "/admin", label: "Administração", icon: SlidersHorizontal },
 ];
 
 const initials = (name: string) =>
@@ -78,7 +90,7 @@ const initials = (name: string) =>
 
 function NavGroup({ label, items }: { label: string; items: NavEntry[] }) {
   const { pathname } = useLocation();
-  const { setOpenMobile } = useSidebar();
+  const { setOpenMobile, isMobile } = useSidebar();
   return (
     <SidebarGroup>
       <SidebarGroupLabel>{label}</SidebarGroupLabel>
@@ -96,17 +108,19 @@ function NavGroup({ label, items }: { label: string; items: NavEntry[] }) {
                     className="absolute top-1.5 bottom-1.5 -left-2 z-10 w-[3px] rounded-r-full bg-sidebar-primary group-data-[collapsible=icon]:hidden"
                   />
                 )}
-                <SidebarMenuButton
-                  asChild
-                  isActive={active}
-                  tooltip={item.label}
-                  className="transition-[background-color,color] duration-200 data-[active=true]:bg-[linear-gradient(90deg,color-mix(in_oklab,var(--sidebar-primary)_18%,transparent),transparent_90%)] data-[active=true]:font-semibold [&[data-active=true]>svg]:text-sidebar-primary"
-                >
-                  <NavLink to={item.to} end={item.to === "/"} onClick={() => setOpenMobile(false)}>
-                    <Icon name={item.icon} />
-                    <span>{item.label}</span>
-                  </NavLink>
-                </SidebarMenuButton>
+                <IconMotion tap={isMobile}>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={active}
+                    tooltip={item.label}
+                    className="h-10 gap-3 rounded-lg px-3 transition-[background-color,color] duration-150 group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-2.5! [&_svg]:size-5 [&>svg]:transition-colors hover:[&>svg]:text-sidebar-primary focus-visible:[&>svg]:text-sidebar-primary data-[active=true]:bg-[linear-gradient(90deg,color-mix(in_oklab,var(--sidebar-primary)_18%,transparent),transparent_90%)] data-[active=true]:font-semibold [&[data-active=true]>svg]:text-sidebar-primary"
+                  >
+                    <NavLink to={item.to} end={item.to === "/"} onClick={() => setOpenMobile(false)}>
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </NavLink>
+                  </SidebarMenuButton>
+                </IconMotion>
               </SidebarMenuItem>
             );
           })}
@@ -132,7 +146,10 @@ function UserMenu() {
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <SidebarMenuButton size="lg" className="data-[state=open]:bg-sidebar-accent">
+            <SidebarMenuButton
+              size="lg"
+              className="data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-1!"
+            >
               <Avatar className="size-8 rounded-lg">
                 <AvatarFallback className="rounded-lg bg-sidebar-accent font-semibold text-sidebar-accent-foreground">
                   {initials(me.displayName)}
@@ -212,37 +229,31 @@ function ThemeToggle() {
   );
 }
 
-const TABS: NavEntry[] = [
-  { to: "/", label: "Início", icon: "home" },
-  { to: "/explorar", label: "Explorar", icon: "explore" },
-  { to: "/meetups", label: "Meetups", icon: "meetups" },
-  { to: "/comunidade", label: "Comunidade", icon: "community" },
-  { to: "/conhecimento", label: "Conhecimento", icon: "knowledge" },
-];
-
 /** Phones: Início and the four pillars under the thumb; the header's menu button opens the rest (search, curation). */
 function TabBar() {
   const { pathname } = useLocation();
   return (
     <nav
       aria-label="Navegação rápida"
-      className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border/60 bg-background/80 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-[repeat(5,minmax(max-content,1fr))] overflow-x-auto border-t border-border/60 bg-background/80 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl backdrop-saturate-150 md:hidden"
     >
       {TABS.map((t) => {
         const active = t.to === "/" ? pathname === "/" : pathname.startsWith(t.to);
         return (
-          <NavLink
-            key={t.to}
-            to={t.to}
-            end={t.to === "/"}
-            className={cn(
-              "flex h-14 min-w-0 flex-col items-center justify-center gap-1 px-0.5 text-[0.625rem] font-medium text-muted-foreground transition-colors active:scale-[0.97] [&>span]:max-w-full [&>span]:truncate",
-              active && "text-foreground [&>svg]:text-brand",
-            )}
-          >
-            <Icon name={t.icon} className="size-5" />
-            <span>{t.label}</span>
-          </NavLink>
+          <IconMotion key={t.to} tap>
+            <NavLink
+              to={t.to}
+              end={t.to === "/"}
+              className={cn(
+                "relative flex h-14 min-w-0 flex-col items-center justify-center gap-1 px-1.5 text-[0.625rem] font-medium text-muted-foreground transition-colors active:scale-[0.97]",
+                active &&
+                  "font-semibold text-foreground before:absolute before:left-1/2 before:top-0 before:h-0.5 before:w-8 before:-translate-x-1/2 before:rounded-full before:bg-brand [&>svg]:text-brand",
+              )}
+            >
+              <t.icon className="size-5" />
+              <span>{t.label}</span>
+            </NavLink>
+          </IconMotion>
         );
       })}
     </nav>
@@ -270,8 +281,8 @@ export function Shell() {
   const actions: CommandAction[] = [
     ...(me.can.contribute
       ? [
-          { label: "Nova pauta", icon: <Icon name="plus" />, to: "/meetups?aba=propostas&nova=1" },
-          { label: "Registrar insight", icon: <Icon name="knowledge" />, to: "/conhecimento/novo" },
+          { label: "Nova pauta", icon: <Plus />, to: "/meetups?aba=propostas&nova=1" },
+          { label: "Registrar insight", icon: <BookOpen />, to: "/conhecimento/novo" },
         ]
       : []),
     {
@@ -283,7 +294,7 @@ export function Shell() {
   const groups = me.can.moderate ? [...GROUPS, { label: "Moderação", items: CURATION }] : GROUPS;
 
   return (
-    <SidebarProvider>
+    <SidebarProvider style={{ "--sidebar-width-icon": "3.5rem" } as React.CSSProperties}>
       <a href="#conteudo" className="skip-link">
         Pular para o conteúdo
       </a>
@@ -291,7 +302,12 @@ export function Shell() {
         <SidebarHeader>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton size="lg" asChild tooltip="Opt News — início">
+              <SidebarMenuButton
+                size="lg"
+                asChild
+                tooltip="Opt News — início"
+                className="group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-1!"
+              >
                 <Link to="/">
                   <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sidebar-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.06),inset_0_0_0_1px_rgb(255_255_255/0.05)]">
                     <Mark className="h-4.5 w-auto" />
@@ -312,7 +328,7 @@ export function Shell() {
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarHeader>
-        <SidebarContent>
+        <SidebarContent className="group-data-[collapsible=icon]:overflow-y-auto">
           <nav aria-label="Principal" className="flex flex-col gap-2">
             {groups.map((g) => (
               <NavGroup key={g.label} label={g.label} items={g.items} />
@@ -324,7 +340,7 @@ export function Shell() {
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         <header
           data-app-header
           className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b border-border/60 bg-background/70 px-3 backdrop-blur-xl backdrop-saturate-150 sm:px-4"
@@ -337,7 +353,7 @@ export function Shell() {
             }
             side="bottom"
           >
-            <SidebarTrigger className="-ml-1" aria-label="Mostrar ou recolher navegação" />
+            <SidebarTrigger className="-ml-1 size-9" aria-label="Mostrar ou recolher navegação" />
           </Hint>
           {/* On a phone the sidebar is hidden: the mark keeps the product in view and leads home. */}
           <Link to="/" aria-label="Opt News — início" className="grid size-9 shrink-0 place-items-center md:hidden">

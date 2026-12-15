@@ -90,19 +90,22 @@ export function ChainStrip({ steps, to }: { steps: ChainStep[]; to: string }) {
   return (
     <a
       href={to}
-      className="-mx-1.5 flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-muted/60"
+      className="-mx-1.5 grid grid-cols-4 items-center rounded-lg px-1.5 py-1.5 transition-colors hover:bg-muted/60 sm:flex sm:gap-1.5"
       aria-label={`Caminho desta notícia: ${steps.map((s) => `${s.label} ${STATE_LABEL[s.state]}`).join(", ")}. Ver detalhes.`}
     >
       {steps.map((s, i) => (
-        <span key={s.key} className="flex min-w-0 items-center gap-1.5">
+        <span key={s.key} className="relative flex min-w-0 flex-col items-center gap-1.5 sm:flex-row">
           {i > 0 && (
             <span
               aria-hidden="true"
-              className={cn("h-0.5 w-3 rounded-full", s.state === "ahead" ? "bg-border" : "bg-brand")}
+              className={cn(
+                "h-0.5 rounded-full max-sm:absolute max-sm:top-3 max-sm:-left-1/2 max-sm:mx-4 max-sm:w-[calc(100%-2rem)] sm:w-3",
+                s.state === "ahead" ? "bg-border" : "bg-brand",
+              )}
             />
           )}
           <Mark state={s.state} small />
-          <span aria-hidden="true" className="truncate text-xs font-medium text-muted-foreground">
+          <span aria-hidden="true" className="text-xs font-medium text-muted-foreground">
             {s.label}
           </span>
         </span>

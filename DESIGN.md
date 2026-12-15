@@ -91,7 +91,24 @@ regras de estilo e a11y que o upstream contraria (override em `biome.json`); `no
 
 Blocos do app (`src/ui.tsx`): `Page` (título, subtítulo, ações, trilho lateral ≥1280px), `Section`, `Async`
 (erro/carregando/vazio), `Pill` (Badge semântico), `AiTag`, `ProblemNote` (erro de ação, 409 com recarregar),
-`Notice`, `Empty`, `Trail` (assinatura), `Facts`/`Fact`, `Time`, `ExternalLink`, `Icon` (lucide).
+`Notice`, `Empty`, `Trail` (assinatura), `Facts`/`Fact`, `Time`, `ExternalLink`.
+
+### Ícones e interação (DEC-002, X-07)
+
+O desenho segue Lucide. Em `src/components/animate-ui/icons.tsx`, os gestos do
+[Animate UI](https://animate-ui.com/docs/icons/get-started) foram adaptados para o ritmo do Opt News.
+O mesmo componente desenha o destino na lateral, na barra inferior e na busca rápida.
+
+| Uso | Comportamento |
+| --- | --- |
+| Navegação | Ícones de 20 px em linhas de 40 px na lateral e de 56 px na barra inferior. A agulha da bússola gira, o calendário preenche as datas e o livro revela o texto. A rota ativa mantém uma marca visível em repouso. |
+| Busca, criação e avanço | `MotionButton` compõe o `Button` do shadcn. A lupa se desloca, o sinal de mais gira e a seta avança. O botão controla o gesto em toda a sua área. |
+| Leitura e teclado | Metadados, resultados da busca e marcadores de IA ficam estáticos. O voto e a troca de tema mantêm o próprio movimento. Escape devolve o foco à origem da busca. Ao mudar de página, o foco vai para o conteúdo. |
+
+Use `IconMotion` no controle que recebe o ponteiro e `tap` nas ações móveis. A animação termina em até
+280 ms e respeita movimento reduzido. Preserve o rótulo do controle, `aria-hidden` no SVG decorativo e
+`data-icon` nos botões. Ao incluir um destino, confira também a barra recolhida, o foco visível e os cinco
+rótulos da barra inferior em 320 px. O registro `@animate-ui` está em `components.json`. Créditos em `NOTICE`.
 
 Superfícies: uma elevação só, a utilidade `surface` (`bg-card` + aresta de 1px + sombra curta com deslocamento,
 tokens `--elev-1`; `--elev-2` é o estado erguido; no escuro a aresta ganha um fio de luz no topo). `Card` do shadcn já
@@ -249,15 +266,26 @@ curadoria → cadeia → símbolo. Código em `src/pages/journey.tsx` (legendas,
   quando sua cobertura chega (`.thread`, `animation-timeline: view()`).
 - **Prévia de notícia:** links de notícia em debates e pautas abrem um cartão com fonte, nota e resumo ao repousar o
   ponteiro (`StoryPreview`, 350ms, busca só ao abrir). Toque não tem prévia: o link abre a notícia.
-- **Modo leitura:** na notícia, uma coluna central de 42rem, resumo em 21px, trilho oculto; lembrado por pessoa.
+- **Modo leitura:** na notícia, uma coluna central de 42rem, resumo em 21px e trilho oculto. O atalho
+  `#caminho` revela o contexto abaixo da discussão sem apagar a preferência de leitura. Nas telas estreitas,
+  a faixa da notícia mantém os quatro nomes completos sob os respectivos chevrons.
 - **Explorar por dia:** em "Recentes" o feed é agrupado pelo dia de São Paulo ("Hoje", "Ontem", "Segunda-feira, 2 de
   novembro"), com o cabeçalho do dia fixo e opaco logo abaixo da barra de filtros (altura medida, `--filters-h`).
-  Em "Relevância" não há grupos. Barra e lista dividem a mesma largura (`max-w-4xl`). No celular só a busca fica na
-  barra; tema, período e ordem vão para a folha "Filtros (n)" que sobe da borda inferior.
+  Em "Relevância" não há grupos. A barra acompanha a largura da página. No celular o campo, o botão de busca
+  e "Filtros" ficam na mesma linha. Tema, período e ordem ficam na folha inferior.
+- **Leitura do feed (N-04, N-05, X-07):** "Manchetes" (`?vista=manchetes`) preserva a origem, a nota, a evidência,
+  o estado editorial e os atalhos. "Resumos" mostra também o texto e sua marca de IA quando aplicável. Alternar
+  a visualização conserva os filtros e as páginas já carregadas. Limpar filtros conserva a ordem e a visualização.
+- **Temas e discussões (DEC-008, C-01, K-02):** a partir de 1280 px, um painel lateral mostra até cinco temas e
+  três conversas. Abaixo disso, o mesmo painel pode ser expandido sobre a lista. A base de cálculo é a seleção
+  carregada. Uma notícia conta uma vez por tema e pode ter vários temas. O comprimento da barra representa a
+  fração de notícias com o tema. Empates mantêm a ordem do feed. Selecione o tema para filtrar ou remover o
+  filtro. A contagem de comentários leva à discussão. Pautas e insights levam ao caminho da notícia.
 - **Comunidade em conversas:** os comentários recentes se agrupam pelo que discutem (notícia, meetup, insight), com
   quantos, quando foi o último, quem participa e as duas falas mais recentes; o título de notícia tem prévia.
 - **Conhecimento:** filtro por estado na URL (`?estado=`), com contagem, e a origem de cada insight na ordem da
-  cadeia (Notícia › Pauta › Meetup); a ação "Registrar insight" fica na barra da própria lista.
+  cadeia (Notícia › Pauta › Meetup). Abaixo de 640 px, o seletor de estado substitui o grupo de botões com as
+  mesmas contagens. Um estado vazio permite voltar à lista completa. "Registrar insight" fica na barra da lista.
 - **Dados de operação no tamanho do dado:** a coluna "7 dias" das fontes (itens coletados por dia, hoje em laranja) e
   o mapa "Atividade do time" (12 semanas, um quadrado por dia, cinco tons de laranja, totais ao lado). Números
   sempre nas dicas e no resumo para leitores de tela. Dados de `GET /api/v1/admin/activity` e `SourceStatus.week`.

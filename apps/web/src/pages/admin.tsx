@@ -9,13 +9,14 @@ import type {
   SourceStatus,
 } from "@optnews/contracts";
 import { toast } from "sonner";
-import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, RefreshCw } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { Link } from "@/link";
 import CountUp from "@/components/CountUp";
 import { FunnelChart } from "@/components/charts/funnel-chart";
 import { Badge } from "@/components/ui/badge";
+import { Plus, MotionButton } from "@/components/animate-ui/icons";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -775,10 +776,10 @@ export function Admin() {
         me.can.administer && (
           <Sheet open={creating} onOpenChange={setCreating}>
             <SheetTrigger asChild>
-              <Button>
+              <MotionButton>
                 <Plus data-icon="inline-start" />
                 Nova fonte
-              </Button>
+              </MotionButton>
             </SheetTrigger>
             <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-md">
               <SheetHeader className="pr-12">

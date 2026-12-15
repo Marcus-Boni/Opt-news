@@ -78,7 +78,7 @@ export function SearchPage() {
         </form>
       </search>
 
-      <div className="mt-8 max-w-3xl" aria-live="polite">
+      <div className="mt-8 max-w-3xl wrap-anywhere" aria-live="polite">
         {!ready ? (
           <Empty>Digite pelo menos 2 caracteres. A busca cobre títulos e resumos.</Empty>
         ) : (

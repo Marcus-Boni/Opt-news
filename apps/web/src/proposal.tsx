@@ -1,3 +1,4 @@
+import { ArrowUp } from "lucide-react";
 // A meetup proposal with its vote: optimistic toggle, visible rollback when the API refuses it.
 import type { Proposal } from "@optnews/contracts";
 import { useRef, useState } from "react";
@@ -10,7 +11,7 @@ import { formatDateTime, PROPOSAL_STATUS, plural, relativeTime } from "./format.
 import { useMe } from "./session.tsx";
 import { withUndo } from "./undo.ts";
 import { StoryPreview } from "./story-preview.tsx";
-import { Dot, Icon, Pill, ProblemNote, Time } from "./ui.tsx";
+import { Dot, Pill, ProblemNote, Time } from "./ui.tsx";
 
 const votingOpen = (p: Proposal) => p.status === "open" && Date.parse(p.votingClosesAt) > Date.now();
 
@@ -50,7 +51,7 @@ function VoteControl({ proposal: p, onChange }: { proposal: Proposal; onChange: 
             onClick={toggle}
           >
             <span ref={arrow} data-icon="inline-start" className="inline-flex">
-              <Icon name="up" className="size-3.5" />
+              <ArrowUp aria-hidden="true" className="size-3.5" />
             </span>
             {p.myVote ? "Você votou" : "Votar"}
           </Button>
