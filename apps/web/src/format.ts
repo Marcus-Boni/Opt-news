@@ -138,6 +138,7 @@ export const SOURCE_KIND_LABEL: Record<string, string> = {
   hackernews: "Hacker News (Algolia API)",
   arxiv: "arXiv (Papers)",
   github_releases: "GitHub Releases",
+  github_trending: "GitHub Trending",
   reddit: "Reddit (RSS oficial)",
   youtube: "YouTube (Canal Atom)",
   x_api: "X API v2 (BYOK)",

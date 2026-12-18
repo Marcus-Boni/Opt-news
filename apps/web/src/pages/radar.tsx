@@ -34,6 +34,7 @@ const FILTER_KINDS: SourceKind[] = [
   "hackernews",
   "arxiv",
   "github_releases",
+  "github_trending",
   "reddit",
   "youtube",
   "x_api",

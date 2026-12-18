@@ -12,6 +12,7 @@ import {
   IconMotion,
   House,
   Radar,
+  GitBranch,
   Compass,
   Search,
   MessageSquareText,
@@ -69,6 +70,7 @@ const GROUPS = [
     items: [
       home,
       { to: "/radar", label: "Últimos 30 dias", icon: Radar },
+      { to: "/trending", label: "Código em alta", icon: GitBranch },
       explore,
       { to: "/busca", label: "Busca", icon: Search },
     ],

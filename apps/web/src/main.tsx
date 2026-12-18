@@ -149,6 +149,7 @@ const router = createBrowserRouter([
                     prime("listMeetups", { query: { when: "upcoming" } }),
                     prime("listProposals", { query: { status: "open" } }),
                     prime("recentDiscussions"),
+                    prime("trending", { query: { period: "daily", limit: 4 } }),
                   ),
               },
               {
@@ -174,6 +175,19 @@ const router = createBrowserRouter([
                 path: "radar",
                 lazy: page(() => import("./pages/radar.tsx"), "RadarPage"),
                 loader: () => settle(prime("radar", { query: { days: 30, limit: 15 } })),
+              },
+              {
+                path: "trending",
+                lazy: page(() => import("./pages/trending.tsx"), "TrendingPage"),
+                loader: ({ request }) => {
+                  const p = new URL(request.url).searchParams;
+                  const raw = p.get("periodo");
+                  const period = raw === "weekly" || raw === "monthly" ? raw : "daily";
+                  const date = p.get("data") ?? undefined;
+                  const language = p.get("linguagem") ?? undefined;
+                  const q = p.get("q") ?? undefined;
+                  return settle(prime("trending", { query: { period, date, language, q, limit: 25 } }));
+                },
               },
               {
                 path: "noticias/:id",

@@ -54,6 +54,7 @@ const CREATABLE_KINDS: CreatableSourceKind[] = [
   "hackernews",
   "arxiv",
   "github_releases",
+  "github_trending",
   "reddit",
   "youtube",
   "x_api",
@@ -121,6 +122,11 @@ function connectorConfigFromForm(kind: string, f: FormData): SourceConfig | unde
   } else if (kind === "github_releases") {
     config.repo = str("cfgRepo");
     config.windowDays = num("cfgWindowDays");
+  } else if (kind === "github_trending") {
+    const since = str("cfgSince");
+    if (since === "daily" || since === "weekly" || since === "monthly") config.since = since;
+    config.language = str("cfgLanguage");
+    config.windowDays = num("cfgWindowDays");
   } else if (kind === "reddit") {
     config.subreddit = str("cfgSubreddit");
     config.query = str("cfgQuery");
@@ -158,6 +164,36 @@ function ConnectorFields({ kind, config = {} }: { kind: string; config?: SourceC
             Usa a API oficial de releases do GitHub (GITHUB_TOKEN opcional no servidor).
           </FieldDescription>
         </Field>
+      )}
+      {kind === "github_trending" && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor="cfg-since">Janela do ranking</FieldLabel>
+            <Select name="cfgSince" defaultValue={config.since ?? "daily"}>
+              <SelectTrigger id="cfg-since" className="w-full data-[size=default]:h-9">
+                <SelectValue placeholder="Escolha a janela…" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="daily">Diário (hoje)</SelectItem>
+                  <SelectItem value="weekly">Semanal</SelectItem>
+                  <SelectItem value="monthly">Mensal</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <FieldDescription>Define qual ranking de github.com/trending será capturado.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="cfg-language">Linguagem (opcional)</FieldLabel>
+            <Input
+              id="cfg-language"
+              name="cfgLanguage"
+              defaultValue={config.language ?? ""}
+              placeholder="Ex.: typescript, python, rust…"
+            />
+            <FieldDescription>Deixe em branco para coletar todas as linguagens.</FieldDescription>
+          </Field>
+        </div>
       )}
       {kind === "youtube" && (
         <Field>

@@ -20,7 +20,17 @@ import { useMe } from "../session.tsx";
 import { SessionLine } from "../session-line.tsx";
 import { Async, NextStep, Page, ProblemNote, useScrollToHash } from "../ui.tsx";
 
-function ManualProposalForm({ onCreated, onCancel }: { onCreated: () => void; onCancel: () => void }) {
+function ManualProposalForm({
+  onCreated,
+  onCancel,
+  initialTitle = "",
+  initialRationale = "",
+}: {
+  onCreated: () => void;
+  onCancel: () => void;
+  initialTitle?: string;
+  initialRationale?: string;
+}) {
   const create = useAction();
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -58,6 +68,7 @@ function ManualProposalForm({ onCreated, onCancel }: { onCreated: () => void; on
               <Input
                 id="pauta-title"
                 name="title"
+                defaultValue={initialTitle}
                 placeholder="Ex.: Como medir a confiabilidade dos nossos agentes…"
                 required
                 minLength={5}
@@ -68,6 +79,7 @@ function ManualProposalForm({ onCreated, onCancel }: { onCreated: () => void; on
               <FieldLabel htmlFor="pauta-rationale">Por que discutir com o time</FieldLabel>
               <Textarea
                 id="pauta-rationale"
+                defaultValue={initialRationale}
                 placeholder="O que queremos entender, decidir ou testar juntos…"
                 name="rationale"
                 className="min-h-24"
@@ -106,10 +118,18 @@ function ManualProposalForm({ onCreated, onCancel }: { onCreated: () => void; on
   );
 }
 
-function Proposals({ startCreating = false }: { startCreating?: boolean }) {
+function Proposals({
+  startCreating = false,
+  initialTitle = "",
+  initialRationale = "",
+}: {
+  startCreating?: boolean;
+  initialTitle?: string;
+  initialRationale?: string;
+}) {
   const me = useMe();
   const proposals = useApi("listProposals");
-  // `?nova=1` (the command palette's "Nova pauta") opens the form right away.
+  // `?nova=1` (the command palette's "Nova pauta" or a Trending repo action) opens the form right away.
   const [creating, setCreating] = useState(startCreating && me.can.contribute);
   useScrollToHash(proposals.data !== undefined);
   return (
@@ -122,6 +142,8 @@ function Proposals({ startCreating = false }: { startCreating?: boolean }) {
       )}
       {creating && (
         <ManualProposalForm
+          initialTitle={initialTitle}
+          initialRationale={initialRationale}
           onCancel={() => setCreating(false)}
           onCreated={() => {
             setCreating(false);
@@ -445,7 +467,11 @@ export function Meetups() {
   const tab = TABS.find(([key]) => key === params.get("aba"))?.[0] ?? "propostas";
   const panel =
     tab === "propostas" ? (
-      <Proposals startCreating={params.get("nova") === "1"} />
+      <Proposals
+        startCreating={params.get("nova") === "1"}
+        initialTitle={params.get("titulo") ?? ""}
+        initialRationale={params.get("motivo") ?? ""}
+      />
     ) : tab === "agenda" ? (
       <Agenda key={params.get("pauta") ?? ""} proposalId={params.get("pauta") ?? ""} />
     ) : (
