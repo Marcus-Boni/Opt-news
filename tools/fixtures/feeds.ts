@@ -4,7 +4,10 @@ import {
   briefingFromHeadlines,
   type ModelProvider,
   periodBriefingFromHeadlines,
+  repoBriefFromMaterial,
+  trendingDigestFromList,
 } from "../../apps/api/src/intelligence/model.ts";
+import { fixtureRepoBrief } from "./trending.ts";
 
 const H = 3_600_000;
 
@@ -370,6 +373,11 @@ export function scriptedModel(items: () => FixtureItem[] = () => [...ITEMS, LATE
       model.calls++;
       if (task === "briefing") return { overview: briefingFromHeadlines(user) };
       if (task === "period_briefing") return periodBriefingFromHeadlines(user);
+      if (task === "repo_brief") {
+        const repo = /Repositório: (.*)/.exec(user)?.[1]?.trim() ?? "";
+        return fixtureRepoBrief(repo) ?? repoBriefFromMaterial(user);
+      }
+      if (task === "trending_digest") return { overview: trendingDigestFromList(user) };
       const title = /Título: (.*)/.exec(user)?.[1] ?? "";
       const excerpt = /Trecho do feed: (.*)/.exec(user)?.[1] ?? "";
       const f = items().find((i) => i.title === title);

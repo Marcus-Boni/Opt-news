@@ -507,6 +507,7 @@ describe("multi-source connectors, sightings, entity recall, Radar 30d and perio
       hnBaseUrl: base,
       arxivBaseUrl: base,
       githubBaseUrl: base,
+      githubTrendingBaseUrl: base,
       redditBaseUrl: base,
       youtubeBaseUrl: base,
       xBaseUrl: base,

@@ -2,6 +2,7 @@
 // POST /__control/advance publishes a new item and a correction; POST /__control/fail?source=<id> makes a feed answer 503.
 import { createServer } from "node:http";
 import { CORRECTION, feedXml, type FixtureItem, ITEMS, LATER } from "../fixtures/feeds.ts";
+import { renderTrendingHtml, TRENDING_FIXTURE_REPOS } from "../fixtures/trending.ts";
 
 export function startFakeFeeds(
   port = Number(process.env.FAKE_FEEDS_PORT ?? 4020),
@@ -12,6 +13,16 @@ export function startFakeFeeds(
   const started = Date.now();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://local");
+    if (req.method === "GET" && (url.pathname === "/trending" || url.pathname.startsWith("/trending/"))) {
+      const lang = url.pathname.slice("/trending/".length).trim().toLowerCase();
+      const sinceParam = url.searchParams.get("since");
+      const period = sinceParam === "weekly" || sinceParam === "monthly" ? sinceParam : "daily";
+      const list = lang
+        ? TRENDING_FIXTURE_REPOS.filter((r) => r.language.toLowerCase() === lang)
+        : TRENDING_FIXTURE_REPOS;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return res.end(renderTrendingHtml(list.length > 0 ? list : TRENDING_FIXTURE_REPOS, period));
+    }
     const id = /^\/([\w-]+)\.xml$/.exec(url.pathname)?.[1];
     if (req.method === "GET" && id && !failing.has(id)) {
       try {
