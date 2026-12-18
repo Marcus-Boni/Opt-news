@@ -400,6 +400,7 @@ export const CREATABLE_SOURCE_KINDS = [
   "hackernews",
   "arxiv",
   "github_releases",
+  "github_trending",
   "reddit",
   "youtube",
   "x_api",
@@ -451,6 +452,12 @@ export const SourceConfig = z.strictObject({
     .regex(/^[A-Za-z0-9._-]{2,40}$/)
     .optional(),
   platform: z.enum(["tiktok", "instagram", "linkedin"]).optional(),
+  language: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9#+._-]{1,40}$/)
+    .optional(),
+  since: z.enum(["daily", "weekly", "monthly"]).optional(),
   minPoints: z.int().min(0).max(5000).optional(),
   windowDays: z.int().min(1).max(90).optional(),
 });
@@ -488,6 +495,143 @@ export const RadarResponse = z.object({
   sourceKinds: z.array(z.object({ kind: SourceKind, count: z.int() })),
 });
 export type RadarResponse = z.infer<typeof RadarResponse>;
+
+/** GitHub Trending curated snapshots & technical dossiers (ADR-0021, N-05, N-09, K-02). */
+export const TRENDING_PERIODS = ["daily", "weekly", "monthly"] as const;
+export const TrendingPeriod = z.enum(TRENDING_PERIODS);
+export type TrendingPeriod = z.infer<typeof TrendingPeriod>;
+
+export const TrendingQuery = z.object({
+  period: TrendingPeriod.default("daily"),
+  /** São Paulo calendar date YYYY-MM-DD; defaults to the latest captured edition for the period. */
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  language: z.string().trim().max(40).optional(),
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(25),
+});
+
+export const TrendingDossier = z.object({
+  headline: z.string(),
+  whatItDoes: z.string(),
+  whyTrending: z.string(),
+  whenToUse: z.string(),
+  bestPractices: z.array(z.string()),
+  categoryTopic: z.string().nullable(),
+  tags: z.array(z.string()),
+  aiGenerated: z.boolean(),
+  modelVersion: z.string().nullable(),
+  policyVersion: z.string().nullable(),
+  summarizedAt: Instant.nullable(),
+});
+export type TrendingDossier = z.infer<typeof TrendingDossier>;
+
+export const TrendingLinkedStory = z.object({
+  id: Id,
+  headline: z.string(),
+  counts: Counts,
+});
+
+export const TrendingRepoItem = z.object({
+  id: Id,
+  fullName: z.string(),
+  owner: z.string(),
+  name: z.string(),
+  url: z.url(),
+  /** Raw one-line description from GitHub (kept separate from the AI dossier: fact vs. generation). */
+  githubDescription: z.string().nullable(),
+  language: z.string().nullable(),
+  languageColor: z.string().nullable(),
+  license: z.string().nullable(),
+  repoTopics: z.array(z.string()),
+  rank: z.int().min(1),
+  previousRank: z.int().min(1).nullable(),
+  /** Positive means moved up (e.g. +3 = climbed 3 positions since previous edition). */
+  rankDelta: z.int().nullable(),
+  isNew: z.boolean(),
+  streakDays: z.int().min(1),
+  appearances30d: z.int().min(1),
+  starsTotal: z.int().min(0),
+  starsInPeriod: z.int().min(0),
+  forksTotal: z.int().min(0),
+  builtBy: z.array(z.string()),
+  firstSeenAt: Instant,
+  capturedAt: Instant,
+  dossier: TrendingDossier.nullable(),
+  linkedStory: TrendingLinkedStory.nullable(),
+});
+export type TrendingRepoItem = z.infer<typeof TrendingRepoItem>;
+
+export const TrendingLanguageStat = z.object({
+  language: z.string(),
+  color: z.string().nullable(),
+  count: z.int(),
+  totalStarsInPeriod: z.int(),
+});
+export type TrendingLanguageStat = z.infer<typeof TrendingLanguageStat>;
+
+export const TrendingPersistentRepo = z.object({
+  id: Id,
+  fullName: z.string(),
+  url: z.url(),
+  language: z.string().nullable(),
+  languageColor: z.string().nullable(),
+  headline: z.string().nullable(),
+  appearances: z.int(),
+  bestRank: z.int(),
+  latestStarsInPeriod: z.int(),
+});
+export type TrendingPersistentRepo = z.infer<typeof TrendingPersistentRepo>;
+
+export const TrendingEditionSummary = z.object({
+  date: z.string(),
+  repoCount: z.int(),
+  capturedAt: Instant,
+});
+
+export const TrendingResponse = z.object({
+  period: TrendingPeriod,
+  date: z.string().nullable(),
+  capturedAt: Instant.nullable(),
+  overview: z.string().nullable(),
+  overviewModelVersion: z.string().nullable(),
+  overviewPolicyVersion: z.string().nullable(),
+  summary: z.object({
+    totalRepos: z.int(),
+    totalStarsInPeriod: z.int(),
+    newEntries: z.int(),
+    topLanguage: z.string().nullable(),
+    leaderStarsInPeriod: z.int(),
+  }),
+  languages: z.array(TrendingLanguageStat),
+  items: z.array(TrendingRepoItem),
+  persistentRepos: z.array(TrendingPersistentRepo),
+  relatedInternal: z.array(RelatedInternal),
+  availableDates: z.array(TrendingEditionSummary),
+});
+export type TrendingResponse = z.infer<typeof TrendingResponse>;
+
+export const TrendingCollectBody = z.object({
+  period: TrendingPeriod.default("daily"),
+  language: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9#+._-]{1,40}$/)
+    .optional(),
+});
+
+export const TrendingCollectResult = z.object({
+  period: TrendingPeriod,
+  snapshotDate: z.string(),
+  captured: z.int(),
+  summarized: z.int(),
+  overviewGenerated: z.boolean(),
+  healthState: SourceHealthState,
+  error: z.string().nullable(),
+});
+export type TrendingCollectResult = z.infer<typeof TrendingCollectResult>;
 
 /** Server-side readiness of each connector type (booleans only; never exposes credentials). */
 export const ConnectorReadiness = z.object({
@@ -778,6 +922,20 @@ export const endpoints = {
     summary: "Radar dos últimos 7, 14 ou 30 dias com piso de confiança, MMR e memória interna",
     query: RadarQuery,
     response: RadarResponse,
+  },
+  trending: {
+    method: "GET",
+    path: "/api/v1/trending",
+    summary: "Código em alta: repositórios do GitHub Trending com histórico, trajetória e dossiê pt-BR",
+    query: TrendingQuery,
+    response: TrendingResponse,
+  },
+  collectTrending: {
+    method: "POST",
+    path: "/api/v1/trending/collect",
+    summary: "Coletar edição atual do GitHub Trending sob demanda (curador)",
+    body: TrendingCollectBody,
+    response: TrendingCollectResult,
   },
   submitStory: {
     method: "POST",
