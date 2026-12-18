@@ -96,6 +96,24 @@ Regras rígidas contra alucinação: cite APENAS empresas, produtos, modelos, ve
 ${SAFETY}
 Responda somente JSON: {"overview":"...","executiveSummary":"...","technicalHighlights":["..."]}`;
 
+// ADR-0021: structured pt-BR technical dossier for a GitHub Trending repository (metadata + short description only; never full README).
+export const REPO_BRIEF = `Você é arquiteto e editor técnico sênior do Opt News (Optsolv). A partir SOMENTE dos metadados públicos do repositório GitHub abaixo (nome, descrição curta, linguagem, estrelas, forks, licença e tópicos), produza um dossiê claro, fácil de entender e organizado em português do Brasil:
+1. headline: uma frase direta (até 140 caracteres) explicando o que o projeto é na prática, sem jargão vazio nem adjetivos promocionais.
+2. whatItDoes: 1 a 2 frases objetivas (até 360 caracteres) detalhando o problema que o repositório resolve e como atua, sem inventar recursos ausentes dos metadados.
+3. whyTrending: 1 frase curta (até 260 caracteres) contextualizando por que o projeto atrai atenção agora a partir dos sinais fornecidos (estrelas no período, tema, stack).
+4. whenToUse: 1 frase prática (até 260 caracteres) dizendo para qual perfil de time, cenário ou tipo de projeto da Optsolv vale avaliar este repositório.
+5. bestPractices: lista de 2 a 3 boas práticas ou cuidados objetivos de adoção técnica (cada item até 170 caracteres), cobrindo pontos como verificação de licença, maturidade, isolamento em POC, segurança ou dependências.
+6. categoryTopic: o slug de tópico mais adequado da lista fornecida, ou null.
+7. tags: até 3 tags técnicas curtas em minúsculas (ex.: "agentes", "typescript", "cli").
+Regras rígidas contra alucinação: não invente benchmarks, números, integrações ou recursos que não estejam nos metadados fornecidos. Se a descrição original for breve, seja honesto e conciso.
+${SAFETY}
+Responda somente JSON: {"headline":"...","whatItDoes":"...","whyTrending":"...","whenToUse":"...","bestPractices":["...","..."],"categoryTopic":"slug ou null","tags":["..."]}`;
+
+export const TRENDING_DIGEST = `Você é editor técnico do Opt News. Os repositórios abaixo foram capturados do GitHub Trending no período informado; você apenas sintetiza o padrão da edição em 2 a 3 frases corridas em português do Brasil (até 500 caracteres), sem listas nem Markdown. Destaque os 2 ou 3 temas ou projetos que puxam o movimento do dia.
+Regras rígidas contra alucinação: cite APENAS nomes de repositórios, linguagens e números que apareçam literalmente na lista abaixo.
+${SAFETY}
+Responda somente JSON: {"overview":"..."}`;
+
 /** AIHOT ties a story to a candidate only on a confident judgement; below this it stays on its own. */
 export const GROUP_MIN_CONFIDENCE = 0.75;
 /** AIHOT events/recall.ts: candidates come from the last two weeks. */
@@ -107,6 +125,12 @@ export const PROMPT_VERSION = `pt-BR@${createHash("sha256")
       "\n",
     ),
   )
+  .digest("hex")
+  .slice(0, 12)}`;
+
+/** Separate prompt version for GitHub Trending tasks so news receipts stay untouched (ADR-0021). */
+export const TRENDING_PROMPT_VERSION = `pt-BR-trending@${createHash("sha256")
+  .update([REPO_BRIEF, TRENDING_DIGEST].join("\n"))
   .digest("hex")
   .slice(0, 12)}`;
 

@@ -5,9 +5,18 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Sql } from "../db/index.ts";
-import { BRIEFING, GROUP, PERIOD_BRIEFING, PREFILTER, SCORE, WRITE } from "./prompts.ts";
+import { BRIEFING, GROUP, PERIOD_BRIEFING, PREFILTER, REPO_BRIEF, SCORE, TRENDING_DIGEST, WRITE } from "./prompts.ts";
 
-export type Task = "prefilter" | "score_a" | "score_b" | "write" | "group" | "briefing" | "period_briefing";
+export type Task =
+  | "prefilter"
+  | "score_a"
+  | "score_b"
+  | "write"
+  | "group"
+  | "briefing"
+  | "period_briefing"
+  | "repo_brief"
+  | "trending_digest";
 
 export const RELATIONS = ["SAME_OCCURRENCE", "SAME_STORY", "UNRELATED", "ROUNDUP"] as const;
 
@@ -38,6 +47,16 @@ export const OUTPUTS = {
     executiveSummary: z.string().min(20).max(600),
     technicalHighlights: z.array(z.string().min(10).max(240)).max(5),
   }),
+  repo_brief: z.strictObject({
+    headline: z.string().min(8).max(180),
+    whatItDoes: z.string().min(15).max(450),
+    whyTrending: z.string().min(10).max(320),
+    whenToUse: z.string().min(10).max(320),
+    bestPractices: z.array(z.string().min(8).max(220)).min(1).max(4),
+    categoryTopic: z.string().nullable(),
+    tags: z.array(z.string().min(2).max(40)).max(5),
+  }),
+  trending_digest: z.strictObject({ overview: z.string().min(20).max(650) }),
 } as const;
 
 export const SYSTEM: Record<Task, string> = {
@@ -48,6 +67,8 @@ export const SYSTEM: Record<Task, string> = {
   group: GROUP,
   briefing: BRIEFING,
   period_briefing: PERIOD_BRIEFING,
+  repo_brief: REPO_BRIEF,
+  trending_digest: TRENDING_DIGEST,
 };
 
 export interface ModelProvider {
@@ -144,6 +165,8 @@ export const heuristicProvider: ModelProvider = {
       };
     if (task === "briefing") return { overview: briefingFromHeadlines(user) };
     if (task === "period_briefing") return periodBriefingFromHeadlines(user);
+    if (task === "repo_brief") return repoBriefFromMaterial(user);
+    if (task === "trending_digest") return { overview: trendingDigestFromList(user) };
     return {
       headline: title.slice(0, 120) || "Sem título",
       summary: (excerpt.length >= 20 ? excerpt : `${title}. Resumo simulado, sem chamada a provedor.`).slice(0, 600),
@@ -172,4 +195,89 @@ export function periodBriefingFromHeadlines(user: string): {
     executiveSummary: `Principais movimentos observados no período: ${top.slice(0, 2).join("; ")}.`.slice(0, 550),
     technicalHighlights: top.slice(0, 3).map((h) => h.slice(0, 200)),
   };
+}
+
+/** Deterministic pt-BR repository dossier (simulated provider, zero cost, grounded in metadata). */
+export function repoBriefFromMaterial(user: string): z.infer<typeof OUTPUTS.repo_brief> {
+  const fullName = /Repositório: (.*)/.exec(user)?.[1]?.trim() || "repositório";
+  const repoName = fullName.split("/")[1] ?? fullName;
+  const desc = /Descrição original: (.*)/.exec(user)?.[1]?.trim() ?? "";
+  const lang = /Linguagem: (.*)/.exec(user)?.[1]?.trim() ?? "";
+  const license = /Licença: (.*)/.exec(user)?.[1]?.trim() ?? "";
+  const starsPeriod = /Estrelas no período: (.*)/.exec(user)?.[1]?.trim() ?? "";
+  const cleanDesc = desc && desc !== "(sem descrição)" ? desc : "";
+  const lower = `${fullName} ${cleanDesc} ${lang}`.toLowerCase();
+
+  const categoryTopic = /\b(agent|agente|mcp|orchestr|workflow)\b/.test(lower)
+    ? "agentes"
+    : /\b(rag|vector|embedding|search|sqlite|busca)\b/.test(lower)
+      ? "dados-rag"
+      : /\b(llm|model|inference|quantiz|transformer|ollama|vllm)\b/.test(lower)
+        ? "modelos-llm"
+        : /\b(security|guard|sandbox|audit|auth|policy|segur)\b/.test(lower)
+          ? "seguranca-governanca"
+          : /\b(infra|gpu|k8s|docker|cloud|runtime|proxy|gateway)\b/.test(lower)
+            ? "infraestrutura"
+            : "ferramentas-dev";
+
+  const tags = [
+    lang && lang !== "não informada" ? lang.toLowerCase().replace(/\s+/g, "-") : null,
+    categoryTopic === "agentes" ? "agentes" : null,
+    /\bmcp\b/.test(lower) ? "mcp" : null,
+    /\b(rag|vector|search)\b/.test(lower) ? "busca" : null,
+    /\b(cli|sdk|profiler|eval)\b/.test(lower) ? "dev-tools" : null,
+    "open-source",
+  ]
+    .filter((t): t is string => Boolean(t))
+    .slice(0, 3);
+
+  const stackSuffix = lang && lang !== "não informada" ? ` em ${lang}` : "";
+  const headline = (
+    cleanDesc ? `${repoName}: ${cleanDesc}` : `${repoName}: projeto open source${stackSuffix} em alta no GitHub`
+  ).slice(0, 175);
+
+  const whatItDoes = (
+    cleanDesc
+      ? `${fullName} é um projeto open source${stackSuffix} descrito oficialmente como: "${cleanDesc}". Resumo estruturado no modo simulado a partir dos metadados públicos.`
+      : `${fullName} é um repositório open source${stackSuffix} listado no GitHub Trending sem descrição estendida nos metadados públicos.`
+  ).slice(0, 440);
+
+  const whyTrending = (
+    starsPeriod
+      ? `Ganhou tração rápida no ranking do GitHub com ${starsPeriod} no período monitorado${stackSuffix ? `, destacando-se no ecossistema${stackSuffix}` : ""}.`
+      : `Entrou entre os repositórios mais estrelados do período no GitHub${stackSuffix ? ` no ecossistema${stackSuffix}` : ""}.`
+  ).slice(0, 310);
+
+  const whenToUse = (
+    categoryTopic === "agentes"
+      ? "Indicado para times de engenharia que avaliam orquestração, execução isolada ou governança de agentes de IA."
+      : categoryTopic === "dados-rag"
+        ? "Útil para squads de dados e engenharia que comparam arquiteturas de busca híbrida, indexação e recuperação."
+        : categoryTopic === "seguranca-governanca"
+          ? "Relevante para arquitetura e segurança ao definir controles, sandboxes e auditoria em fluxos de IA."
+          : `Recomendado para validação rápida em POC técnica por equipes que já operam${stackSuffix || " com ferramentas open source"}.`
+  ).slice(0, 310);
+
+  const bestPractices = [
+    license && license !== "não informada"
+      ? `Validar a licença ${license} e as dependências transitivas antes de incorporar em produtos internos ou de clientes.`
+      : "Verificar licença oficial, política de manutenção e histórico de releases antes de adotar em produção.",
+    "Fixar versão ou commit SHA em ambiente isolado (POC) e medir desempenho com dados sintéticos antes de integrar.",
+    "Conferir o código-fonte e as permissões exigidas; tratar projetos recém-viralizados como experimentais até estabilizarem.",
+  ];
+
+  return { headline, whatItDoes, whyTrending, whenToUse, bestPractices, categoryTopic, tags };
+}
+
+/** Deterministic edition overview from listed trending repos: grounded by construction. */
+export function trendingDigestFromList(user: string): string {
+  const repos = [...user.matchAll(/^- ([^\s|]+)\s*\|/gm)]
+    .map((m) => m[1])
+    .filter((r): r is string => Boolean(r))
+    .slice(0, 3);
+  if (repos.length === 0) return "Edição do GitHub Trending registrada com os repositórios em ascensão do período.";
+  return `Destaques de código em alta nesta edição: ${repos.join(", ")}, puxando o ritmo de estrelas do período.`.slice(
+    0,
+    600,
+  );
 }

@@ -15,6 +15,7 @@ import {
 import { groupStory } from "./events.ts";
 import { type FeedEntry, parseFeed } from "./feeds.ts";
 import type { FetchResult } from "./fetch.ts";
+import { persistAndEnrichTrending } from "./github-trending.ts";
 import { classifySourceError } from "./health.ts";
 import { listedEntries } from "./listing.ts";
 import {
@@ -190,6 +191,15 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
       entries = out.entries;
       nextEtag = out.etag;
       nextLastModified = out.lastModified;
+      if (out.trending && out.trending.repos.length > 0) {
+        // Persist the structured trending edition alongside raw_items (zero LLM during collect; worker summarizes next).
+        await persistAndEnrichTrending({ sql, model: { ...deps.model, dailyLimit: 0 } }, out.trending.repos, {
+          period: out.trending.period,
+          languageFilter: out.trending.language,
+          snapshotDate: out.trending.snapshotDate,
+          capturedAt: now,
+        });
+      }
     }
 
     const maxAgeMs = maxAgeHoursFor(source) * 3_600_000;

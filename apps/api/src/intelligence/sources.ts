@@ -391,6 +391,14 @@ export function connectorReadiness(actor: Actor, config: Config): ConnectorReadi
         : "GitHub REST API pública (60 req/h). Configure GITHUB_TOKEN para ampliar o limite.",
     },
     {
+      kind: "github_trending",
+      configured: true,
+      requiresKey: false,
+      envVar: null,
+      mode: "official_free",
+      note: "Página pública GitHub Trending (diário, semanal ou mensal): alimenta Código em alta e o radar sem baixar README integral.",
+    },
+    {
       kind: "reddit",
       configured: true,
       requiresKey: false,

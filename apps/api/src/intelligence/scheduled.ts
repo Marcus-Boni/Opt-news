@@ -8,6 +8,7 @@ import { dayKey, generateDailyBriefing, generatePeriodBriefing, monthKey, weekKe
 import type { ConnectorRuntime } from "./connectors.ts";
 import { guardedFetch } from "./fetch.ts";
 import { foundryProvider } from "./foundry.ts";
+import { generateTrendingEditionOverview, summarizePendingTrendingRepos } from "./github-trending.ts";
 import { heuristicProvider } from "./model.ts";
 import { articleText } from "./page.ts";
 import { type IngestDeps, runIngest } from "./pipeline.ts";
@@ -18,6 +19,7 @@ export function connectorRuntime(config: Config): ConnectorRuntime {
       hnBaseUrl: config.HN_API_BASE_URL,
       arxivBaseUrl: config.ARXIV_API_BASE_URL,
       githubBaseUrl: config.GITHUB_API_BASE_URL,
+      githubTrendingBaseUrl: config.GITHUB_TRENDING_BASE_URL,
       redditBaseUrl: config.REDDIT_BASE_URL,
       youtubeBaseUrl: config.YOUTUBE_BASE_URL,
       xBaseUrl: config.X_API_BASE_URL,
@@ -102,7 +104,21 @@ export async function runScheduled(deps: IngestDeps, force: boolean, deadline?: 
     await generatePeriodBriefing(modelCtx, "weekly", weekKey(now), { force: true, now }),
     await generatePeriodBriefing(modelCtx, "monthly", monthKey(now), { force: true, now }),
   ];
-  const summary = { msg: "content.ingest done", ms: Date.now() - started, ...report, briefings, periodBriefings };
+  // Summarize any new GitHub Trending repos and refresh today's edition overview (reuses receipts when unchanged).
+  const trendingSummarized = await summarizePendingTrendingRepos(modelCtx, { limit: 25 });
+  const today = dayKey(now);
+  const trendingOverviews = {
+    daily: await generateTrendingEditionOverview(modelCtx, { period: "daily", snapshotDate: today }),
+    weekly: await generateTrendingEditionOverview(modelCtx, { period: "weekly", snapshotDate: today }),
+  };
+  const summary = {
+    msg: "content.ingest done",
+    ms: Date.now() - started,
+    ...report,
+    briefings,
+    periodBriefings,
+    trending: { summarized: trendingSummarized, overviews: trendingOverviews },
+  };
   console.log(JSON.stringify(summary));
   return summary;
 }
