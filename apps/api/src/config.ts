@@ -19,7 +19,10 @@ const Env = z.object({
   /** Foundry resource endpoint and deployment name; auth is Entra only (az login / managed identity). */
   FOUNDRY_ENDPOINT: z.url({ protocol: /^https$/ }).optional(),
   FOUNDRY_DEPLOYMENT: z.string().min(1).optional(),
+  MODEL_MINUTE_CALL_LIMIT: z.coerce.number().int().min(0).optional(),
+  MODEL_HOURLY_CALL_LIMIT: z.coerce.number().int().min(0).optional(),
   MODEL_DAILY_CALL_LIMIT: z.coerce.number().int().min(0).default(500),
+  INGEST_WORK_BUDGET_SECONDS: z.coerce.number().int().min(1).max(86400).default(720),
   /** Hostnames collectors may reach on private addresses: local fake feeds only. Empty in any shared environment. */
   INGEST_PRIVATE_HOSTS: z
     .string()
@@ -50,6 +53,7 @@ const Env = z.object({
   X_API_BASE_URL: z.url().default("https://api.x.com"),
   GITHUB_TOKEN: z.string().min(1).optional(),
   GITHUB_API_BASE_URL: z.url().default("https://api.github.com"),
+  GITHUB_TRENDING_BASE_URL: z.url().default("https://github.com"),
   SCRAPECREATORS_API_KEY: z.string().min(1).optional(),
   SCRAPECREATORS_BASE_URL: z.url().default("https://api.scrapecreators.com"),
   HN_API_BASE_URL: z.url().default("https://hn.algolia.com"),
@@ -96,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     for (const [name, value] of [
       ["X_API_BASE_URL", config.X_API_BASE_URL],
       ["GITHUB_API_BASE_URL", config.GITHUB_API_BASE_URL],
+      ["GITHUB_TRENDING_BASE_URL", config.GITHUB_TRENDING_BASE_URL],
       ["SCRAPECREATORS_BASE_URL", config.SCRAPECREATORS_BASE_URL],
       ["HN_API_BASE_URL", config.HN_API_BASE_URL],
       ["ARXIV_API_BASE_URL", config.ARXIV_API_BASE_URL],

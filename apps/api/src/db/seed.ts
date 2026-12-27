@@ -9,8 +9,14 @@ import {
   SOURCES,
   scriptedModel,
 } from "../../../../tools/fixtures/feeds.ts";
+import {
+  renderTrendingHtml,
+  TRENDING_FIXTURE_REPOS,
+  yesterdayTrendingRepos,
+} from "../../../../tools/fixtures/trending.ts";
 import { loadConfig } from "../config.ts";
 import { dayKey, generateDailyBriefing, generatePeriodBriefing, monthKey, weekKey } from "../intelligence/briefing.ts";
+import { syncGithubTrending } from "../intelligence/github-trending.ts";
 import { type IngestReport, runIngest } from "../intelligence/pipeline.ts";
 import { DEV_TENANT } from "../routes.ts";
 import { connect, type Sql } from "./index.ts";
@@ -120,6 +126,45 @@ export function ingestFixtures(
   );
 }
 
+/** Seeds synthetic GitHub Trending snapshots (yesterday + today daily, plus weekly) with zero network or cost. */
+export async function seedTrending(sql: Sql, model = scriptedModel(), now = new Date()): Promise<void> {
+  const yesterday = new Date(now.getTime() - 86_400_000);
+  const yesterdayHtml = renderTrendingHtml(yesterdayTrendingRepos(), "daily");
+  const todayHtml = renderTrendingHtml(TRENDING_FIXTURE_REPOS, "daily");
+  const weeklyHtml = renderTrendingHtml(TRENDING_FIXTURE_REPOS, "weekly");
+
+  await syncGithubTrending(
+    {
+      sql,
+      trendingBaseUrl: "https://github.com",
+      fetchHtml: async () => yesterdayHtml,
+      model: { provider: model, dailyLimit: 1000 },
+      now: () => yesterday,
+    },
+    { period: "daily", snapshotDate: dayKey(yesterday) },
+  );
+  await syncGithubTrending(
+    {
+      sql,
+      trendingBaseUrl: "https://github.com",
+      fetchHtml: async () => todayHtml,
+      model: { provider: model, dailyLimit: 1000 },
+      now: () => now,
+    },
+    { period: "daily", snapshotDate: dayKey(now) },
+  );
+  await syncGithubTrending(
+    {
+      sql,
+      trendingBaseUrl: "https://github.com",
+      fetchHtml: async () => weeklyHtml,
+      model: { provider: model, dailyLimit: 1000 },
+      now: () => now,
+    },
+    { period: "weekly", snapshotDate: dayKey(now) },
+  );
+}
+
 if (import.meta.main) {
   const config = loadConfig();
   const sql = connect(config.DATABASE_URL, 1);
@@ -139,6 +184,7 @@ if (import.meta.main) {
       }
       await generatePeriodBriefing(model, "weekly", weekKey(now), { force: true, now });
       await generatePeriodBriefing(model, "monthly", monthKey(now), { force: true, now });
+      await seedTrending(sql, model.provider, now);
       await seedCollaboration(sql);
       console.log("seed ok", report.outcomes);
     }

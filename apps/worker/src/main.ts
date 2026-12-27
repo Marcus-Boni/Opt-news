@@ -11,7 +11,7 @@ const config = loadConfig();
 const sql = connect(config.DATABASE_URL, 4);
 const cron = process.env.INGEST_CRON ?? "*/15 * * * *";
 const deps = ingestDeps(config, sql);
-const run = (force: boolean) => runScheduled(deps, force);
+const run = (force: boolean) => runScheduled(deps, force, Date.now() + config.INGEST_WORK_BUDGET_SECONDS * 1000);
 
 if (process.argv.includes("--once")) {
   try {

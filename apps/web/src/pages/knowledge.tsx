@@ -211,6 +211,9 @@ export function NewInsight() {
   const storyId = params.get("story") ?? "";
   const meetupId = params.get("meetup") ?? "";
   const proposalId = params.get("proposal") ?? "";
+  const initialTitle = params.get("titulo") ?? "";
+  const initialContext = params.get("contexto") ?? "";
+  const initialApplicability = params.get("aplicacao") ?? "";
   const story = useApi("getStory", { params: { id: storyId } }, Boolean(storyId));
   const meetup = useApi("getMeetup", { params: { id: meetupId } }, Boolean(meetupId));
   // No single-proposal endpoint: find it in the list.
@@ -341,6 +344,7 @@ export function NewInsight() {
             <Input
               id="insight-titulo"
               name="title"
+              defaultValue={initialTitle}
               required
               minLength={5}
               maxLength={160}
@@ -368,6 +372,7 @@ export function NewInsight() {
             <Textarea
               id="insight-contexto"
               name="context"
+              defaultValue={initialContext}
               placeholder="Em que projeto, dados ou situação isso apareceu…"
               className="min-h-20"
               maxLength={4000}
@@ -378,6 +383,7 @@ export function NewInsight() {
             <Textarea
               id="insight-aplicacao"
               name="applicability"
+              defaultValue={initialApplicability}
               placeholder="Times, produtos ou clientes em que vale testar…"
               className="min-h-20"
               maxLength={4000}

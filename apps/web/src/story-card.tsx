@@ -46,7 +46,7 @@ export function ScoreMark({ score }: { score: number | null }) {
 export function EvidenceBadge({ evidence }: { evidence: Story["evidence"] }) {
   if (evidence.confidence === "corroborated") {
     return (
-      <Hint label="Confirmado independentemente por múltiplas fontes cadastradas">
+      <Hint label="Acontecimento coberto por várias fontes. Isso não garante confirmação independente.">
         <Badge variant="success" className="relative z-10 cursor-default">
           {plural(evidence.sourcesCount, "fonte", "fontes")}
         </Badge>

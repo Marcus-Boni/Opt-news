@@ -54,6 +54,7 @@ const CREATABLE_KINDS: CreatableSourceKind[] = [
   "hackernews",
   "arxiv",
   "github_releases",
+  "github_trending",
   "reddit",
   "youtube",
   "x_api",
@@ -121,6 +122,11 @@ function connectorConfigFromForm(kind: string, f: FormData): SourceConfig | unde
   } else if (kind === "github_releases") {
     config.repo = str("cfgRepo");
     config.windowDays = num("cfgWindowDays");
+  } else if (kind === "github_trending") {
+    const since = str("cfgSince");
+    if (since === "daily" || since === "weekly" || since === "monthly") config.since = since;
+    config.language = str("cfgLanguage");
+    config.windowDays = num("cfgWindowDays");
   } else if (kind === "reddit") {
     config.subreddit = str("cfgSubreddit");
     config.query = str("cfgQuery");
@@ -158,6 +164,36 @@ function ConnectorFields({ kind, config = {} }: { kind: string; config?: SourceC
             Usa a API oficial de releases do GitHub (GITHUB_TOKEN opcional no servidor).
           </FieldDescription>
         </Field>
+      )}
+      {kind === "github_trending" && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor="cfg-since">Janela do ranking</FieldLabel>
+            <Select name="cfgSince" defaultValue={config.since ?? "daily"}>
+              <SelectTrigger id="cfg-since" className="w-full data-[size=default]:h-9">
+                <SelectValue placeholder="Escolha a janela…" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="daily">Diário (hoje)</SelectItem>
+                  <SelectItem value="weekly">Semanal</SelectItem>
+                  <SelectItem value="monthly">Mensal</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <FieldDescription>Define qual ranking de github.com/trending será capturado.</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="cfg-language">Linguagem (opcional)</FieldLabel>
+            <Input
+              id="cfg-language"
+              name="cfgLanguage"
+              defaultValue={config.language ?? ""}
+              placeholder="Ex.: typescript, python, rust…"
+            />
+            <FieldDescription>Deixe em branco para coletar todas as linguagens.</FieldDescription>
+          </Field>
+        </div>
       )}
       {kind === "youtube" && (
         <Field>
@@ -429,7 +465,7 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const rawUrl = String(f.get("feedUrl") ?? "").trim();
-    const config = connectorConfigFromForm(kind, f);
+    const config = needsUrl && f.has("adaptiveCadence") ? { adaptiveCadence: true } : connectorConfigFromForm(kind, f);
     const res = await create.run(() =>
       api("createSource", {
         body: {
@@ -536,6 +572,7 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
           <FieldLabel htmlFor="nova-fonte-intervalo">Coletar a cada</FieldLabel>
           <IntervalSelect id="nova-fonte-intervalo" defaultValue={preset?.intervalMinutes ?? 60} />
         </Field>
+        {needsUrl && <AdaptiveCadenceField enabled={preset?.kind === kind && preset.config.adaptiveCadence === true} />}
       </FieldGroup>
       <ProblemNote error={create.error} />
       <div className="flex gap-2">
@@ -822,6 +859,20 @@ export function Admin() {
   );
 }
 
+function AdaptiveCadenceField({ enabled }: { enabled: boolean }) {
+  return (
+    <Field>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" name="adaptiveCadence" defaultChecked={enabled} aria-describedby="cadencia-ajuda" />
+        <span>Reduzir a frequência quando a fonte estiver sem novidades</span>
+      </label>
+      <FieldDescription id="cadencia-ajuda">
+        O intervalo configurado é o mínimo. Fontes T1 mantêm o intervalo fixo.
+      </FieldDescription>
+    </Field>
+  );
+}
+
 function ConfigForm({
   source,
   canAdmin,
@@ -837,12 +888,15 @@ function ConfigForm({
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const config = connectorConfigFromForm(source.kind, f);
+    const feedUrl = String(f.get("feedUrl") ?? "").trim();
+    const config = feed
+      ? { ...source.config, adaptiveCadence: f.has("adaptiveCadence") || undefined }
+      : connectorConfigFromForm(source.kind, f);
     const body = canAdmin
       ? {
           intervalMinutes: Number(f.get("interval")),
           name: String(f.get("name") ?? ""),
-          ...(feed && { feedUrl: String(f.get("feedUrl") ?? "") }),
+          ...(feed && feedUrl !== source.feedUrl && { feedUrl }),
           ...(listing && { linkPrefix: String(f.get("linkPrefix") ?? "") }),
           ...(config && { config }),
           tier: String(f.get("tier")) as "T1" | "T1_5" | "T2",
@@ -918,6 +972,7 @@ function ConfigForm({
             <IntervalSelect id="fonte-intervalo" defaultValue={source.intervalMinutes} />
           </Field>
         </div>
+        {canAdmin && feed && <AdaptiveCadenceField enabled={source.config.adaptiveCadence === true} />}
       </FieldGroup>
       <ProblemNote error={save.error} />
       <div className="flex items-center gap-3">
@@ -1004,7 +1059,7 @@ function CollectNowButton({ source, onDone }: { source: SourceDetail; onDone: ()
       } else {
         const parts = [
           r.added > 0 && `+${plural(r.added, "novo item", "novos itens")}`,
-          r.sightings > 0 && `+${plural(r.sightings, "confirmação de URL", "confirmações de URL")}`,
+          r.sightings > 0 && `+${plural(r.sightings, "registro da mesma URL", "registros da mesma URL")}`,
           r.changed > 0 && `${plural(r.changed, "atualizado", "atualizados")}`,
         ].filter(Boolean);
         toast.success("Coleta concluída", {

@@ -5,12 +5,18 @@
 import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
 import { z } from "zod";
 import { parseRetryAfter } from "./health.ts";
-import { InvalidModelOutput, type ModelProvider, OUTPUTS, ProviderUnavailable, type Task } from "./model.ts";
+import {
+  InvalidModelOutput,
+  type ModelProvider,
+  OUTPUTS,
+  ProviderUnavailable,
+  type Task,
+  UnknownModelOutcome,
+} from "./model.ts";
 
 const SCOPE = "https://cognitiveservices.azure.com/.default";
-const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
 // Not the item's fault: the run stops and the items wait instead of burning their attempts.
-const UNAVAILABLE = new Set([401, 403, 404, ...RETRYABLE]);
+const UNAVAILABLE = new Set([401, 403, 404, 429]);
 // Strict mode accepts a subset of JSON Schema; lengths, ranges and patterns stay in OUTPUTS, checked after the call.
 const UNSUPPORTED = new Set([
   "$schema",
@@ -81,7 +87,8 @@ export function foundryProvider(opts: FoundryOptions): ModelProvider {
 
   return {
     name: foundryName(opts.deployment),
-    async complete(task, system, user) {
+    tracksAttempts: true,
+    async complete(task, system, user, trackAttempt = (request) => request()) {
       const body = JSON.stringify({
         model: opts.deployment,
         messages: [
@@ -96,21 +103,31 @@ export function foundryProvider(opts: FoundryOptions): ModelProvider {
         max_completion_tokens: 4000,
       });
       for (let attempt = 1; ; attempt++) {
-        const started = Date.now();
-        let res: Response;
+        let accessToken: string;
         try {
-          res = await doFetch(url, {
-            method: "POST",
-            headers: { authorization: `Bearer ${await bearer()}`, "content-type": "application/json" },
-            body,
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-        } catch (error) {
-          if (attempt >= maxAttempts) throw new ProviderUnavailable(`Foundry inacessível: ${(error as Error).message}`);
-          await sleep(backoff(attempt));
-          continue;
+          accessToken = await bearer();
+        } catch {
+          throw new ProviderUnavailable("Não foi possível autenticar no Foundry");
         }
-        if (RETRYABLE.has(res.status) && attempt < maxAttempts) {
+        const started = Date.now();
+        const res = await trackAttempt(async () => {
+          try {
+            return await doFetch(url, {
+              method: "POST",
+              headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
+              body,
+              redirect: "error",
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+          } catch {
+            throw new UnknownModelOutcome("Conexão interrompida, resultado da chamada ao Foundry desconhecido");
+          }
+        });
+        if (res.status === 408 || res.status >= 500) {
+          await res.body?.cancel().catch(() => {});
+          throw new UnknownModelOutcome(`Foundry respondeu ${res.status}, resultado da chamada desconhecido`);
+        }
+        if (res.status === 429 && attempt < maxAttempts) {
           await res.body?.cancel();
           await sleep(retryAfter(res) ?? backoff(attempt));
           continue;
@@ -123,7 +140,9 @@ export function foundryProvider(opts: FoundryOptions): ModelProvider {
           const message = `Foundry respondeu ${res.status}: ${detail}`;
           throw UNAVAILABLE.has(res.status) ? new ProviderUnavailable(message) : new Error(message);
         }
-        const data = (await res.json()) as Completion;
+        const data = (await res.json().catch(() => {
+          throw new UnknownModelOutcome("Resposta do Foundry interrompida ou ilegível");
+        })) as Completion;
         const choice = data.choices?.[0];
         log({
           msg: "model.call",

@@ -302,3 +302,62 @@
 - Migração como Job separado: mais um objeto e mais cota; o initContainer já bloqueia a subida quando a migração falha.
 
 **Rollback:** Redeploy de um release anterior na Release do Azure DevOps (detalhes em `devops/README.md`, no repositório interno).
+
+## ADR-0021 — Código em alta: GitHub Trending curado com histórico e dossiês de IA
+
+- **Status:** Accepted (2026-12-13). Estende `ADR-0003`, `ADR-0011`, `ADR-0013` e `ADR-0019` preservando integralmente `ADR-0008` (`summary_link`) e os quatro pilares do Opt News.
+- **Contexto:** times de engenharia acompanham `https://github.com/trending` diariamente para descobrir bibliotecas, agentes e ferramentas em ascensão, mas a página original é efêmera (sem histórico de dias anteriores), traz descrições curtas em inglês cheias de jargão e não conecta descobertas a discussões, meetups ou experimentos da Optsolv.
+- **Decisão:**
+  1. **Coleta protegida sem dependências novas (`github-trending.ts`):** parser HTML puro sobre `<article class="Box-row">` de `github.com/trending?since=daily|weekly|monthly` passando por `guardedFetch` (proteção SSRF na conexão, limite de tamanho, `Retry-After` e erro tipado `SchemaDriftError` caso o layout mude e retorne 0 repositórios). Também exposto como tipo de fonte `github_trending` no conector oficial (`connectors.ts`).
+  2. **Política `summary_link` estrita (`ADR-0008`):** jamais baixa nem armazena README integral de terceiros; persiste apenas metadados públicos do ranking (nome canônico, descrição curta de 1 linha, linguagem, cor, estrelas totais e no período, forks, licença quando disponível e contribuidores públicos).
+  3. **Histórico persistido e sinal de persistência:** tabelas aditivas `content.trending_repos`, `content.trending_snapshots` e `content.trending_editions` (`0005_github_trending`) preservam edições datadas no calendário de São Paulo, permitindo navegar no histórico, calcular variação de ranking (`rankDelta`, `Novo`) e destacar repositórios persistentes em múltiplos dias (sinal vs. pico de 1 dia).
+  4. **Dossiê técnico em pt-BR com recibos e separação fato vs. IA:** novas tarefas `repo_brief` (saída estruturada: síntese, o que faz, por que está em alta, onde aplicar, boas práticas e cuidados) e `trending_digest` (panorama da edição validado por `grounded()`) rodam com `<conteudo_nao_confiavel>`, recibos idempotentes e teto diário no worker — nunca na requisição de leitura do usuário. Em dev/CI, o provedor simulado determinístico opera com custo zero e sem rede.
+  5. **Ponte para os 4 pilares (`/trending`):** cada repositório exibe separadamente a descrição original do GitHub e o dossiê marcado com `IA`, mostra vínculo automático caso já exista notícia publicada no Opt News (por `canonical_url` com ACL), cruza temas com a Memória da Optsolv (`findRelatedInternal`, custo zero) e oferece ações diretas para indicar para Notícias (`N-11`), propor meetup pré-preenchido (`M-01`), registrar insight (`K-01`) ou copiar boletim em Markdown.
+- **Alternativas descartadas:** depender de scrapers externos/APIs não oficiais de terceiros (risco de disponibilidade e governança); armazenar READMEs inteiros para resumir (viola `ADR-0008`); chamar LLM sob demanda ao abrir a tela (viola `docs/03-arquitetura.md` e eleva latência/custo).
+- **Migração:** `0005_github_trending.up.sql` / `.down.sql` (estritamente aditiva e reversível).
+- **Custos:** leituras em `/api/v1/trending` custam zero chamadas ao modelo; cada repositório novo consome no máximo 1 chamada `repo_brief` com recibo reutilizado enquanto os metadados não mudarem, e cada edição consome 1 chamada `trending_digest`. Coleta sob demanda via `POST /api/v1/trending/collect` (restrita a `moderate`) não realiza chamadas pagas com provedor externo (`dailyLimit: 0` quando `foundry`).
+- **Rollback:** `npm run db:rollback` reverte `0005_github_trending` preservando fontes caso ainda possuam itens em `raw_items`.
+
+## ADR-0022 — Coleta limitada, custo por tentativa e evidência por afirmação
+
+**Estado** — Implementado localmente em 27/12/2026. Requisitos N-01, N-02, N-03, N-06, N-07, X-03, X-04, X-05, X-06 e X-08. Preserva as decisões 0003, 0008, 0013 e 0019.
+
+**Contexto.** Dez páginas sem data conseguiam bloquear a décima primeira. Uma URL encontrada em dois feeds antes da publicação perdia a segunda descoberta. Conferir nomes e números no conjunto inteiro permitia atribuir a uma empresa o percentual de outra. A contagem de recibos não distinguia novas tentativas HTTP. Foram estudados [AIHOT](https://github.com/KKKKhazix/AIHOT/tree/fe1cbea25cb92106a0850d2481a4c79369d13aa7), [Horizon](https://github.com/Thysrael/Horizon/tree/c2b00e9049d86de8f06fce1f3ee86fb4183ff851) e [last30days](https://github.com/mvanhorn/last30days-skill/tree/d95277f2d684b4004383158cd71772e82dfd5cdb). As adaptações mantêm o worker próprio, PostgreSQL e processos atuais.
+
+### Decisões
+
+- **P0.** Cada listagem salva o cursor e as falhas por URL. Até dez novas páginas por passagem, espera inicial de cinco minutos que dobra até um dia, respeitando prazos maiores pedidos pelo servidor. O cursor avança depois da persistência. Uma descoberta adicional da URL canônica fica vinculada ao item bruto e aparece no detalhe publicado. Espelhos não aumentam o número de fontes do acontecimento. O valor legado `corroborated` significa cobertura por fontes distintas. Independência editorial exige verificação adicional.
+- **P0.** Cada afirmação do briefing aponta para um item da edição. Nomes e números são verificados contra o trecho fornecido para aquele item. Referências inválidas são descartadas. As citações ficam em `content.briefings.meta.citations`, sem ampliar os campos públicos. O teste lexical não assegura que a interpretação está correta. A retirada de uma notícia continua removendo o panorama da leitura. Edições antigas só recebem essas referências ao serem regeneradas.
+- **P0.** O banco reserva a chamada lógica e cada tentativa HTTP antes do envio. Uma transação curta serializa o orçamento, sem bloquear o banco durante a chamada. Uma resposta 429 permite novas tentativas contabilizadas. Interrupções, HTTP 408 e 5xx geram resultado desconhecido. Há uma única nova tentativa automática após 30 minutos e uma segunda incerteza exige conferência de cobrança. A auditoria cobre liberações automáticas e manuais.
+- **P1.** A coleta agendada inicia até três fontes simultâneas, uma por hostname configurado em cada execução. Grava os itens na ordem de início. O limite não coordena execuções manuais ou destinos de redirecionamentos distintos. O log `content.ingest done` inclui `collection` com tentativas, falhas, resultados parciais, fontes vazias, respostas 304, itens adicionados, duplicatas e fontes adiadas. O Radar e os briefings preparam os tokens uma vez por candidato e atualizam as semelhanças somente em relação à última escolha.
+- **P1.** A opção de administração `config.adaptiveCadence` começa desligada. RSS e listagens fora do nível T1 podem triplicar o intervalo após 14 dias sem novidades, limitado a 24 horas, e passar para uma vez por dia aos 30 dias. O intervalo manual continua sendo o mínimo. Uma falha não conta como silêncio e atividade restaura a frequência normal. [Desktop](evidencias/cadencia-1440.png) e [celular](evidencias/cadencia-390.png).
+- **P2.** A mesma chamada de redação pode extrair organização, produto, ação, versão e data. Os campos literais precisam aparecer no material. A busca intercala candidatos por entidades e por texto. Dois lançamentos do mesmo produto com versões incompatíveis ficam separados. Um lançamento com organização, produto, versão, data explícita e título coincidentes pode ser agrupado diretamente. Os demais casos usam o modelo, com limite de cinco candidatos. As decisões ficam registradas. Correções publicadas voltam ao agrupamento e até dez pendências anteriores são retomadas por ciclo.
+- **P2 e P3.** A dupla avaliação continua obrigatória. Nas 16 fixtures com notas válidas, a faixa de ±12 eliminaria cinco das 32 avaliações e publicaria o rumor de notas 88 e 40. A compactação INT8 preservou 99,38% dos cinco vizinhos mais próximos em 32 consultas sobre 256 vetores sintéticos de dimensão 256. Os bytes brutos caíram de 262.144 para 65.536. Isso mede fidelidade numérica. A adoção de embeddings depende de relevância em português, latência, custo e autorização de dados. Nenhum provedor vetorial foi habilitado.
+
+### Operação, validação e reversão
+
+Aplicar 0006 a 0009 com `npm run db:migrate` antes de atualizar o worker e a API. A migração 0006 só consegue reconstruir a última atividade conhecida de cada recibo anterior. O teto diário permanece em 500, conforme o dia do banco. Limites em janelas móveis de um minuto e uma hora são opcionais. O worker deixa de iniciar trabalho de ingestão após `INGEST_WORK_BUDGET_SECONDS` (720 por padrão), conclui o trabalho em andamento e atualiza os briefings. O prazo não interrompe chamadas em andamento nem reserva cota financeira.
+
+Para conferir uma quarentena, consultar os recibos com estado `unknown` e `auto_released_at` preenchido, verificar a cobrança com o provedor e registrar o motivo sem dados sensíveis. O comando em [release-receipt.ts](../tools/release-receipt.ts) requer acesso operacional ao banco por `DATABASE_URL` e o identificador de um administrador ativo. O identificador é informado pelo operador. A auditoria também grava o usuário da sessão do banco. O comando libera uma tentativa futura, que pode gerar custo.
+
+```text
+node tools/release-receipt.ts --key <chave> --operator <uuid-admin> --billing charged|not-charged --reason "<motivo>"
+```
+
+Validação local em PostgreSQL 17 isolado, com dados sintéticos. Executar `npm test`, `npm run eval:intelligence`, `npm run lint`, `npm run typecheck`, `npm run build` e `npm run smoke` com a SPA servida. O contrato OpenAPI incorpora apenas o novo campo opcional da fonte. Os novos casos estão em `receipts.test.ts`, `collection-concurrency.test.ts`, `listing-cadence.test.ts`, `fact-grouping.test.ts` e `ingest.test.ts`.
+
+Para reverter, parar os workers, reconciliar chamadas pendentes ou desconhecidas, salvar uma cópia do banco e da auditoria, reverter a aplicação e aplicar `npm run db:rollback` quatro vezes em janela controlada. A reversão remove fatos, pendências, descobertas brutas, cursores e tentativas. Recibos desconhecidos voltam a pendentes, com risco de cobrança repetida se o worker antigo for iniciado antes da conferência.
+
+### Evidência local de 27/12/2026
+
+| Verificação | Resultado |
+|---|---|
+| `npm test` | 186 de 186, incluindo reversão e reaplicação das migrações, corridas de recibos, espera por domínio e revisão de fatos |
+| `npm run eval:intelligence` | 8 de 8, incluindo 7 afirmações sintéticas e os dois experimentos |
+| `npm run typecheck` e `git diff --check` | Aprovados |
+| `npm run lint` | Saída 0 com aviso de supressão ociosa e informe de configuração obsoleta. Estado local do OMX excluído da varredura |
+| `npm run build` | Aprovado com aviso de fragmentos maiores que 500 kB |
+| `npm run smoke` | 11 verificações passaram com a SPA compilada, incluindo login simulado e Radar |
+| Administração | Salvamento HTTP 200 com persistência após recarregar. Sem excesso de largura em 390 e 1440 px |
+
+Os testes usaram PostgreSQL 17 descartável e modelos simulados. Não houve chamada paga, alteração de banco compartilhado ou publicação. Custos reais, qualidade em corpus rotulado e latência do ambiente publicado permanecem sem medição.

@@ -1,7 +1,7 @@
 // 7/14/30-day intelligence ranking: confidence floor with honest empty state, temporal decay velocity,
 // MMR story diversity, evidence confidence badges and period-over-period topic deltas (E-002, N-07, NX-13, ADR-0019).
 import type { EvidenceSignal, TopicDelta } from "@optnews/contracts";
-import { titleSimilarity } from "./entities.ts";
+import { tokenSimilarity, titleTokens } from "./entities.ts";
 
 /** Objective confidence classification shown on stories and radar cards (X-05). */
 export function evidenceSignal(sourcesCount: number, editorialScore: number | null): EvidenceSignal {
@@ -86,10 +86,18 @@ export function diversifyStories<T extends RankableStory & { velocity: number }>
     return b.velocity - a.velocity || Date.parse(b.sortAt) - Date.parse(a.sortAt) || a.id.localeCompare(b.id);
   });
 
-  const remaining = [...ordered];
+  // The chosen prefix grows by exactly one item per iteration. Keep each
+  // candidate's maximum and matching groups instead of rescanning that prefix.
+  const remaining = ordered.map((item) => ({
+    item,
+    tokens: titleTokens(item.headline),
+    maxSim: 0,
+    matched: new Set<number>(),
+  }));
+
   const chosen: T[] = [];
   const sourceCounts = new Map<string, number>();
-  const storyGroupOf = new Map<string, number>();
+
   const groupCounts = new Map<number, number>();
   let nextGroup = 1;
 
@@ -100,20 +108,10 @@ export function diversifyStories<T extends RankableStory & { velocity: number }>
     let bestMatchedGroups: number[] = [];
 
     for (let i = 0; i < remaining.length; i++) {
-      const c = remaining[i];
-      if (!c) continue;
+      const candidate = remaining[i];
+      if (!candidate) continue;
+      const { item: c, maxSim, matched } = candidate;
       if (c.sourceId && (sourceCounts.get(c.sourceId) ?? 0) >= maxPerSource) continue;
-
-      let maxSim = 0;
-      const matched = new Set<number>();
-      for (const prev of chosen) {
-        const sim = titleSimilarity(c.headline, prev.headline);
-        if (sim > maxSim) maxSim = sim;
-        if (sim >= nearDuplicateSimilarity) {
-          const g = storyGroupOf.get(prev.id);
-          if (g !== undefined) matched.add(g);
-        }
-      }
       const existingInStories = [...matched].reduce((n, g) => n + (groupCounts.get(g) ?? 0), 0);
       if (1 + existingInStories > storyCap) continue;
 
@@ -129,12 +127,18 @@ export function diversifyStories<T extends RankableStory & { velocity: number }>
     }
 
     if (bestIdx === -1) break;
-    const [picked] = remaining.splice(bestIdx, 1);
-    if (!picked) break;
+    const [selected] = remaining.splice(bestIdx, 1);
+    const picked = selected?.item;
+    if (!picked || !selected) break;
     chosen.push(picked);
     if (picked.sourceId) sourceCounts.set(picked.sourceId, (sourceCounts.get(picked.sourceId) ?? 0) + 1);
     const groupId = bestMatchedGroups[0] ?? nextGroup++;
-    storyGroupOf.set(picked.id, groupId);
+    if (chosen.length < limit)
+      for (const candidate of remaining) {
+        const sim = tokenSimilarity(candidate.tokens, selected.tokens);
+        candidate.maxSim = Math.max(candidate.maxSim, sim);
+        if (sim >= nearDuplicateSimilarity) candidate.matched.add(groupId);
+      }
     groupCounts.set(groupId, (groupCounts.get(groupId) ?? 0) + 1);
   }
 

@@ -223,6 +223,22 @@ export const MULTI_SOURCE_FREE: SourceSeedEntry[] = [
     intervalMinutes: 180,
   },
   {
+    id: "gh-trending-daily",
+    name: "GitHub Trending — Diário",
+    kind: "github_trending",
+    config: { since: "daily", windowDays: 7 },
+    tier: "T1_5",
+    intervalMinutes: 180,
+  },
+  {
+    id: "gh-trending-weekly",
+    name: "GitHub Trending — Semanal",
+    kind: "github_trending",
+    config: { since: "weekly", windowDays: 14 },
+    tier: "T1_5",
+    intervalMinutes: 720,
+  },
+  {
     id: "reddit-localllama",
     name: "Reddit — r/LocalLLaMA",
     kind: "reddit",

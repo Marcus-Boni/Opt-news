@@ -7,6 +7,7 @@ import { listComments, createComment, editComment, moderateComment, recentDiscus
 import { getBriefing, listBriefings } from "./content/briefings.ts";
 import { getRadar } from "./content/radar.ts";
 import { getEvent, getStory, listStories, submitUrl } from "./content/stories.ts";
+import { collectTrendingNow, getTrending } from "./content/trending.ts";
 import type { Lookup } from "./content/url-guard.ts";
 import type { Sql } from "./db/index.ts";
 import { notFound } from "./http/problem.ts";
@@ -113,6 +114,25 @@ export function registerRoutes(app: FastifyInstance, { sql, config, lookup, entr
     getBriefing(sql, actor, params.date, query.kind),
   );
   route(app, sql, endpoints.radar, async ({ actor, query }) => getRadar(sql, actor, query));
+  route(app, sql, endpoints.trending, async ({ actor, query }) => getTrending(sql, actor, query));
+  route(
+    app,
+    sql,
+    endpoints.collectTrending,
+    async ({ actor, body, req }) =>
+      collectTrendingNow(
+        sql,
+        actor,
+        body,
+        {
+          privateHosts: config.INGEST_PRIVATE_HOSTS,
+          trendingBaseUrl: config.GITHUB_TRENDING_BASE_URL,
+          allowSimulatedSummarize: config.MODEL_PROVIDER === "simulated",
+        },
+        req.id,
+      ),
+    { perMinute: 6 },
+  );
   route(
     app,
     sql,

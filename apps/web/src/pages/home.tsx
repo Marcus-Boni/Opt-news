@@ -2,8 +2,8 @@
 // deep-purple field (brand purple = AI and data) with the panorama the curation model wrote from the listed stories
 // (marked as AI): full when it is today's, a compact line that says its age when it is not. Then the latest stories,
 // and in the rail what the team is doing with the news.
-import type { Briefing, StoryCard } from "@optnews/contracts";
-import { Sparkles } from "lucide-react";
+import type { Briefing, StoryCard, TrendingRepoItem } from "@optnews/contracts";
+import { Sparkles, Star } from "lucide-react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
@@ -19,8 +19,9 @@ import { DiscussionLine } from "../discussion.tsx";
 import { formatDay, plural, relativeTime, TZ } from "../format.ts";
 import { ProposalLine } from "../proposal.tsx";
 import { StoryRow, useTopics } from "../story-card.tsx";
-import { Async, NextStep, Page, Section } from "../ui.tsx";
+import { Async, AiTag, NextStep, Page, Section } from "../ui.tsx";
 import { SessionLine } from "../session-line.tsx";
+import { formatCompactCount } from "../trending-format.ts";
 
 /** The lead is the best-scored published story among the latest ones, not simply the newest. */
 function splitLead(items: StoryCard[]): [StoryCard | undefined, StoryCard[]] {
@@ -161,6 +162,29 @@ function Panorama({ briefing }: { briefing: Briefing }) {
   );
 }
 
+function TrendingCompactRow({ repo }: { repo: TrendingRepoItem }) {
+  return (
+    <li className="border-b border-border/60 py-3 first:pt-0 last:border-b-0 last:pb-0">
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <Link to="/trending" className="truncate font-semibold text-foreground hover:text-brand-text hover:underline">
+          {repo.fullName}
+        </Link>
+        <span className="tabular inline-flex shrink-0 items-center gap-1 font-mono text-xs text-muted-foreground">
+          <Star className="size-3 text-brand" aria-hidden="true" />+{formatCompactCount(repo.starsInPeriod)}
+        </span>
+      </div>
+      {(repo.dossier?.headline ?? repo.githubDescription) && (
+        <div className="mt-1 flex flex-col items-start gap-1">
+          {repo.dossier?.aiGenerated && <AiTag>Resumo</AiTag>}
+          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+            {repo.dossier?.headline ?? repo.githubDescription}
+          </p>
+        </div>
+      )}
+    </li>
+  );
+}
+
 export function Home() {
   const { label } = useTopics();
   const stories = useApi("listStories", { query: { sort: "recent", limit: 8 } });
@@ -168,6 +192,7 @@ export function Home() {
   const proposals = useApi("listProposals", { query: { status: "open" } });
   const discussions = useApi("recentDiscussions");
   const briefing = useApi("getBriefing", { params: { date: "latest" } });
+  const trending = useApi("trending", { query: { period: "daily", limit: 4 } });
   const today = formatDay(Date.now());
   const [lead, rest] = stories.data ? splitLead(stories.data.items) : [undefined, []];
 
@@ -179,6 +204,15 @@ export function Home() {
 
   const rail = (
     <>
+      {trending.data && trending.data.items.length > 0 && (
+        <Section title="Código em alta hoje" action={viewAll("/trending", "Ver todos")}>
+          <ul className="flex flex-col">
+            {trending.data.items.slice(0, 3).map((repo) => (
+              <TrendingCompactRow key={repo.id} repo={repo} />
+            ))}
+          </ul>
+        </Section>
+      )}
       <Section title="Pautas em votação" action={viewAll("/meetups", "Ver todas")}>
         <Async
           q={proposals}

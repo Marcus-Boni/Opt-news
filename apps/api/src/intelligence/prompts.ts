@@ -40,14 +40,20 @@ ${WEIGHTS}
 Ruído a conter: caso de cliente ou parceria sem tarefa, escala, custo ou método → sig ≤ 4; versão menor, recurso rotineiro, nova região, só integrar outro modelo → sig ≤ 3; marketing, curso, evento, vaga, roteiro vago → sig ≤ 2; só prévia sem parâmetros verificáveis → nov ≤ 3 e cred ≤ 4; impressão pessoal sem dados → nov ≤ 3 e sig ≤ 4; coletânea de várias notícias → sig ≤ 3; tutorial preso a um fornecedor → sig ≤ 3; microajuste de método ou recorde em um único benchmark → sig ≤ 4 e reson ≤ 3.
 Responda somente JSON, com uma única chave: {"attentionScore": 0}`;
 
-export const WRITE = `Você é editor sênior de tecnologia do Opt News. Escreva em português do Brasil, a partir só do material:
+const WRITE_BASE = `Você é editor sênior de tecnologia do Opt News. Escreva em português do Brasil, a partir só do material:
 1. headline: título autoexplicativo e fiel, até 120 caracteres, mantendo nomes próprios de modelos e produtos.
 2. summary: 2 a 3 frases (até 600 caracteres) que vão direto ao fato, sem "o artigo apresenta" ou "segundo relatos"; preserve nome e versão, números, preço, disponibilidade.
 3. reason: uma frase dizendo por que importa para times de tecnologia da Optsolv.
 4. topic: o slug de tópico mais adequado da lista fornecida, ou null.
 ${SAFETY}
-Regras contra alucinação: não acrescente recursos, números, versões, limites ou datas que não estejam no material; na dúvida, omita; cada número e nome do resumo precisa existir no material; mantenha tempos relativos como estão, sem converter em ano; não amplie o tom ("estão explorando" não vira "adotaram"); "primeiro", "único", "totalmente" só se o material disser.
-Responda somente JSON: {"headline":"...","summary":"...","reason":"...","topic":"slug ou null"}`;
+Regras contra alucinação: não acrescente recursos, números, versões, limites ou datas que não estejam no material; na dúvida, omita; cada número e nome do resumo precisa existir no material; mantenha tempos relativos como estão, sem converter em ano; não amplie o tom ("estão explorando" não vira "adotaram"); "primeiro", "único", "totalmente" só se o material disser.`;
+const LEGACY_WRITE = `${WRITE_BASE}\nResponda somente JSON: {"headline":"...","summary":"...","reason":"...","topic":"slug ou null"}`;
+
+export const WRITE =
+  WRITE_BASE +
+  `
+5. fact: null para coletâneas, boatos e material insuficiente. Para um fato específico informe subject (organização), product (sem a versão), action (release, update, evaluation, response ou other), version (versão ou null) e date (data explícita do fato em AAAA-MM-DD ou null). Copie nomes, versão e data literalmente. Não use a data da coleta.
+Responda somente JSON com headline, summary, reason, topic e fact.`;
 
 /** Selection gate per source tier (AIHOT industry/selection.ts): two independent scores, sum ≥ 2 × threshold. */
 export const THRESHOLDS: Record<"T1" | "T1_5" | "T2", number> = { T1: 60, T1_5: 65, T2: 76 };
@@ -82,19 +88,43 @@ Método: primeiro veja se alguma é coletânea; depois descreva para si, em uma 
 ${SAFETY}
 Responda somente JSON, com exatamente uma decisão por candidata: {"decisions":[{"id":"C1","relation":"SAME_OCCURRENCE|SAME_STORY|UNRELATED|ROUNDUP","confidence":0.0}]}`;
 
-// Ported from AIHOT industry/prompts/report-period.md (the overview part).
-export const BRIEFING = `Você é editor do briefing diário do Opt News. Os itens abaixo já foram escolhidos e ordenados por importância; você só escreve o texto, sem acrescentar nem remover itens. overview: panorama do dia que o leitor entende em meio minuto, 2 a 3 frases, até 500 caracteres; cada frase trata de uma linha principal, a mais importante primeiro, citando só um ou dois itens representativos, sem enumerar. Escreva apenas fatos presentes nos itens: não acrescente empresas, produtos, números ou acontecimentos que não estejam neles, nem opinião. Nomes de empresas, produtos e modelos exatamente como nos itens. Frases corridas, sem títulos, listas ou Markdown.
+// Historical hash input. New briefing prompts have their own version so they do not invalidate news receipts.
+const LEGACY_BRIEFING = `Você é editor do briefing diário do Opt News. Os itens abaixo já foram escolhidos e ordenados por importância; você só escreve o texto, sem acrescentar nem remover itens. overview: panorama do dia que o leitor entende em meio minuto, 2 a 3 frases, até 500 caracteres; cada frase trata de uma linha principal, a mais importante primeiro, citando só um ou dois itens representativos, sem enumerar. Escreva apenas fatos presentes nos itens: não acrescente empresas, produtos, números ou acontecimentos que não estejam neles, nem opinião. Nomes de empresas, produtos e modelos exatamente como nos itens. Frases corridas, sem títulos, listas ou Markdown.
 ${SAFETY}
 Responda somente JSON: {"overview":"..."}`;
 
-// N-07 / NX-13 / ADR-0019: weekly and 30-day/monthly briefings with executive + technical registers, strictly grounded.
-export const PERIOD_BRIEFING = `Você é editor dos briefings periódicos (semanal e mensal de 30 dias) do Opt News. Os itens abaixo já foram selecionados por corroboração e relevância editorial; você só sintetiza a partir deles, sem acrescentar fatos externos.
-1. overview: panorama corrido do período em 2 a 3 frases (até 550 caracteres), citando as 2 ou 3 linhas principais sem listas nem Markdown.
-2. executiveSummary: síntese voltada para decisão e impacto prático em times de tecnologia (até 450 caracteres), ancorada nos números e fatos dos itens.
-3. technicalHighlights: lista de 2 a 4 destaques técnicos objetivos (cada um até 180 caracteres) focados em versões, APIs, modelos, frameworks, benchmarks ou riscos citados nos itens.
-Regras rígidas contra alucinação: cite APENAS empresas, produtos, modelos, versões e números que apareçam literalmente nos itens abaixo. Nunca invente tendências além do que está nos itens.
+const CLAIM_RULES = `Cada elemento é uma única afirmação objetiva em uma frase, de até 240 caracteres, sem títulos nem Markdown. Informe em ref o identificador B da única notícia que sustenta a frase inteira. Preserve os nomes, números e unidades da notícia. Nunca combine elementos de duas notícias em uma afirmação, extrapole tendências ou invente efeitos. Se não houver evidência suficiente, deixe a lista vazia.`;
+
+export const BRIEFING = `Você é editor do briefing diário do Opt News. Escreva um panorama em até três frases, da mais importante à menos importante.
+${CLAIM_RULES}
 ${SAFETY}
-Responda somente JSON: {"overview":"...","executiveSummary":"...","technicalHighlights":["..."]}`;
+Responda somente JSON: {"overview":[{"ref":"B1","text":"..."}]}`;
+
+export const PERIOD_BRIEFING = `Você é editor dos briefings periódicos (semanal e mensal de 30 dias) do Opt News. Os itens abaixo já foram selecionados por corroboração e relevância editorial; você só sintetiza a partir deles, sem acrescentar fatos externos.
+1. overview: até três afirmações sobre os principais acontecimentos.
+2. executiveSummary: até três afirmações sobre impactos práticos descritos nos itens.
+3. technicalHighlights: até cinco destaques objetivos sobre versões, APIs, modelos, frameworks, benchmarks ou riscos citados nos itens.
+${CLAIM_RULES}
+${SAFETY}
+Responda somente JSON: {"overview":[{"ref":"B1","text":"..."}],"executiveSummary":[],"technicalHighlights":[]}`;
+
+// ADR-0021: structured pt-BR technical dossier for a GitHub Trending repository (metadata + short description only; never full README).
+export const REPO_BRIEF = `Você é arquiteto e editor técnico sênior do Opt News (Optsolv). A partir SOMENTE dos metadados públicos do repositório GitHub abaixo (nome, descrição curta, linguagem, estrelas, forks, licença e tópicos), produza um dossiê claro, fácil de entender e organizado em português do Brasil:
+1. headline: uma frase direta (até 140 caracteres) explicando o que o projeto é na prática, sem jargão vazio nem adjetivos promocionais.
+2. whatItDoes: 1 a 2 frases objetivas (até 360 caracteres) detalhando o problema que o repositório resolve e como atua, sem inventar recursos ausentes dos metadados.
+3. whyTrending: 1 frase curta (até 260 caracteres) contextualizando por que o projeto atrai atenção agora a partir dos sinais fornecidos (estrelas no período, tema, stack).
+4. whenToUse: 1 frase prática (até 260 caracteres) dizendo para qual perfil de time, cenário ou tipo de projeto da Optsolv vale avaliar este repositório.
+5. bestPractices: lista de 2 a 3 boas práticas ou cuidados objetivos de adoção técnica (cada item até 170 caracteres), cobrindo pontos como verificação de licença, maturidade, isolamento em POC, segurança ou dependências.
+6. categoryTopic: o slug de tópico mais adequado da lista fornecida, ou null.
+7. tags: até 3 tags técnicas curtas em minúsculas (ex.: "agentes", "typescript", "cli").
+Regras rígidas contra alucinação: não invente benchmarks, números, integrações ou recursos que não estejam nos metadados fornecidos. Se a descrição original for breve, seja honesto e conciso.
+${SAFETY}
+Responda somente JSON: {"headline":"...","whatItDoes":"...","whyTrending":"...","whenToUse":"...","bestPractices":["...","..."],"categoryTopic":"slug ou null","tags":["..."]}`;
+
+export const TRENDING_DIGEST = `Você é editor técnico do Opt News. Os repositórios abaixo foram capturados do GitHub Trending no período informado; você apenas sintetiza o padrão da edição em 2 a 3 frases corridas em português do Brasil (até 500 caracteres), sem listas nem Markdown. Destaque os 2 ou 3 temas ou projetos que puxam o movimento do dia.
+Regras rígidas contra alucinação: cite APENAS nomes de repositórios, linguagens e números que apareçam literalmente na lista abaixo.
+${SAFETY}
+Responda somente JSON: {"overview":"..."}`;
 
 /** AIHOT ties a story to a candidate only on a confident judgement; below this it stays on its own. */
 export const GROUP_MIN_CONFIDENCE = 0.75;
@@ -103,10 +133,31 @@ export const RECALL_DAYS = 14;
 
 export const PROMPT_VERSION = `pt-BR@${createHash("sha256")
   .update(
-    [PREFILTER, SCORE, WRITE, GROUP, BRIEFING, JSON.stringify(THRESHOLDS), DISAGREEMENT, GROUP_MIN_CONFIDENCE].join(
-      "\n",
-    ),
+    [
+      PREFILTER,
+      SCORE,
+      LEGACY_WRITE,
+      GROUP,
+      LEGACY_BRIEFING,
+      JSON.stringify(THRESHOLDS),
+      DISAGREEMENT,
+      GROUP_MIN_CONFIDENCE,
+    ].join("\n"),
   )
+  .digest("hex")
+  .slice(0, 12)}`;
+
+// Existing prefilter and score receipts remain valid when the writing schema changes.
+export const WRITE_PROMPT_VERSION = `pt-BR-write@${createHash("sha256").update(WRITE).digest("hex").slice(0, 12)}`;
+
+export const BRIEFING_PROMPT_VERSION = `pt-BR-briefing@${createHash("sha256")
+  .update([BRIEFING, PERIOD_BRIEFING].join("\n"))
+  .digest("hex")
+  .slice(0, 12)}`;
+
+/** Separate prompt version for GitHub Trending tasks so news receipts stay untouched (ADR-0021). */
+export const TRENDING_PROMPT_VERSION = `pt-BR-trending@${createHash("sha256")
+  .update([REPO_BRIEF, TRENDING_DIGEST].join("\n"))
   .digest("hex")
   .slice(0, 12)}`;
 

@@ -2,14 +2,22 @@
 // Every connector stays behind this ACL and emits only FeedEntry (summary_link policy, ADR-0008):
 // title, short sanitized excerpt and canonical URL — never full article text, full transcripts or browser cookies.
 import type { CreatableSourceKind, SourceConfig } from "@optnews/contracts";
+import { dayKey } from "./briefing.ts";
 import { type FeedEntry, parseFeed, plainText } from "./feeds.ts";
 import type { FetchResult } from "./fetch.ts";
+import {
+  type ParsedTrendingRepo,
+  parseGithubTrendingHtml,
+  trendingEntriesForPipeline,
+  trendingUrl,
+} from "./github-trending.ts";
 import { FetchHttpError, MissingCredentialError, SchemaDriftError } from "./health.ts";
 
 export interface ConnectorBases {
   hnBaseUrl: string;
   arxivBaseUrl: string;
   githubBaseUrl: string;
+  githubTrendingBaseUrl: string;
   redditBaseUrl: string;
   youtubeBaseUrl: string;
   xBaseUrl: string;
@@ -31,6 +39,7 @@ export const DEFAULT_CONNECTOR_BASES: ConnectorBases = {
   hnBaseUrl: "https://hn.algolia.com",
   arxivBaseUrl: "https://export.arxiv.org",
   githubBaseUrl: "https://api.github.com",
+  githubTrendingBaseUrl: "https://github.com",
   redditBaseUrl: "https://www.reddit.com",
   youtubeBaseUrl: "https://www.youtube.com",
   xBaseUrl: "https://api.x.com",
@@ -61,6 +70,13 @@ export interface ConnectorOutput {
   notModified: boolean;
   etag: string | null;
   lastModified: string | null;
+  /** Structured GitHub Trending snapshot emitted alongside FeedEntry[] when kind === 'github_trending'. */
+  trending?: {
+    period: "daily" | "weekly" | "monthly";
+    language: string;
+    snapshotDate: string;
+    repos: ParsedTrendingRepo[];
+  };
 }
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
@@ -165,6 +181,10 @@ export function resolveConnectorUrl(
     case "github_releases": {
       if (!config.repo) throw new Error("Fontes GitHub Releases exigem o repositório no formato org/repo.");
       return `${trimSlash(bases.githubBaseUrl)}/repos/${config.repo}/releases`;
+    }
+    case "github_trending": {
+      const since = config.since ?? "daily";
+      return trendingUrl(bases.githubTrendingBaseUrl, since, config.language);
     }
     case "reddit": {
       if (config.subreddit) {
@@ -605,6 +625,29 @@ async function collectScrapeCreators(
   return { entries, notModified: false, etag: null, lastModified: null };
 }
 
+/** GitHub Trending public listing (ADR-0021; summary + link only, never full README). */
+async function collectGithubTrending(
+  source: ConnectorSource,
+  fetchFn: ConnectorFetch,
+  runtime: ConnectorRuntime,
+  now: Date,
+): Promise<ConnectorOutput> {
+  const period = source.config.since ?? "daily";
+  const language = source.config.language?.trim() ?? "";
+  const url = source.feedUrl || trendingUrl(runtime.bases.githubTrendingBaseUrl, period, language || undefined);
+  const res = await fetchFull(fetchFn, url, { accept: "html", maxBytes: 4 * 1024 * 1024 });
+  if (res.notModified) return { entries: [], notModified: true, etag: null, lastModified: null };
+  const repos = parseGithubTrendingHtml(res.body);
+  const snapshotDate = dayKey(now);
+  return {
+    entries: trendingEntriesForPipeline(repos, period, snapshotDate, now),
+    notModified: false,
+    etag: null,
+    lastModified: null,
+    trending: { period, language, snapshotDate, repos },
+  };
+}
+
 export async function collectByConnector(
   source: ConnectorSource,
   fetchFn: ConnectorFetch,
@@ -618,6 +661,8 @@ export async function collectByConnector(
       return collectArxiv(source, fetchFn, runtime, now);
     case "github_releases":
       return collectGithubReleases(source, fetchFn, runtime);
+    case "github_trending":
+      return collectGithubTrending(source, fetchFn, runtime, now);
     case "reddit":
       return collectReddit(source, fetchFn, runtime);
     case "youtube":
