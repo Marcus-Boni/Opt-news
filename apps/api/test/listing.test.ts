@@ -34,6 +34,7 @@ const provider: ModelProvider = {
         summary: "Resumo sintético escrito a partir do material.",
         reason: "Relevante para o teste.",
         topic: null,
+        fact: null,
       };
     if (task === "group") return { decisions: [] };
     return { overview: "Panorama sintético." };
@@ -95,9 +96,11 @@ describe("web_list collection", () => {
     const [body] = await sql<{ n: number }[]>`
       SELECT count(*)::int AS n FROM content.raw_items WHERE excerpt LIKE '%CORPO-DO-ARTIGO%'`;
     assert.equal(body?.n, 0);
-    // Known articles are not read again; pages that failed are.
+    // Failed details wait for their retry time even on a forced source poll.
     read.length = 0;
     await runIngest(deps, { force: true });
+    assert.deepEqual(read, []);
+    await runIngest({ ...deps, now: () => new Date(Date.now() + 6 * 60_000) }, { force: true });
     assert.deepEqual(read, ["https://lab.example.org/news/categoria", "https://lab.example.org/news/quebrada"]);
   });
 

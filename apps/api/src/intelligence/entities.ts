@@ -236,8 +236,10 @@ export function titleTokens(text: string): Set<string> {
 
 /** Jaccard similarity over significant title tokens (used by MMR diversity and story caps). */
 export function titleSimilarity(a: string, b: string): number {
-  const ta = titleTokens(a);
-  const tb = titleTokens(b);
+  return tokenSimilarity(titleTokens(a), titleTokens(b));
+}
+
+export function tokenSimilarity(ta: ReadonlySet<string>, tb: ReadonlySet<string>): number {
   if (ta.size === 0 || tb.size === 0) return 0;
   let inter = 0;
   for (const t of ta) if (tb.has(t)) inter++;

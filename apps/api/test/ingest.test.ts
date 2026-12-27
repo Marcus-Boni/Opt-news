@@ -14,11 +14,18 @@ import {
 } from "../../../tools/fixtures/feeds.ts";
 import type { Sql } from "../src/db/index.ts";
 import { ingestFixtures, seedSources } from "../src/db/seed.ts";
-import { dayKey, generateDailyBriefing, grounded } from "../src/intelligence/briefing.ts";
+import {
+  citedClaims,
+  dayKey,
+  generateDailyBriefing,
+  generatePeriodBriefing,
+  grounded,
+  weekKey,
+} from "../src/intelligence/briefing.ts";
 import { FetchBlocked, guardedFetchText } from "../src/intelligence/fetch.ts";
-import { ProviderUnavailable } from "../src/intelligence/model.ts";
+import { briefingFromHeadlines, ProviderUnavailable } from "../src/intelligence/model.ts";
 import { runIngest } from "../src/intelligence/pipeline.ts";
-import { PROMPT_VERSION } from "../src/intelligence/prompts.ts";
+import { PROMPT_VERSION, WRITE_PROMPT_VERSION } from "../src/intelligence/prompts.ts";
 import { freshDb } from "./helpers.ts";
 
 let sql: Sql;
@@ -88,7 +95,7 @@ describe("pipeline over the fixture feeds", () => {
     const s = await story("fx-rag-study");
     assert.deepEqual(
       [s?.modelVersion, s?.policyVersion, s?.topics],
-      ["roteirizado-fixtures@1", PROMPT_VERSION, ["dados-rag"]],
+      ["roteirizado-fixtures@1", `${PROMPT_VERSION}+${WRITE_PROMPT_VERSION}`, ["dados-rag"]],
     );
   });
 
@@ -188,26 +195,97 @@ describe("daily briefing (N-07)", () => {
   test("one story per event, grounded overview, quiet day publishes nothing", async () => {
     const result = await generateDailyBriefing(ctx(), today, { force: true });
     assert.equal(result?.overview, true);
-    const [b] = await sql<{ overview: string; items: { storyId: string }[] }[]>`
-      SELECT overview, items FROM content.briefings WHERE period_key = ${today}`;
+    const [b] = await sql<
+      {
+        overview: string;
+        items: { storyId: string }[];
+        meta: { citations: { overview: { storyId: string; text: string }[] } };
+      }[]
+    >`
+      SELECT overview, items, meta FROM content.briefings WHERE period_key = ${today}`;
     const ids = b?.items.map((i) => i.storyId) ?? [];
     const [coverage] = await sql<{ id: string }[]>`
       SELECT s.id FROM content.stories s JOIN content.raw_items r ON r.id::text = s.upstream_id WHERE r.guid = 'fx-atlas-coverage'`;
     assert.ok(!ids.includes(coverage?.id ?? ""), "the lower-ranked coverage of an event stays out");
-    assert.match(b?.overview ?? "", /^Destaques do dia: /);
+    assert.ok(b?.meta.citations.overview.length);
+    for (const claim of b.meta.citations.overview) {
+      assert.ok(ids.includes(claim.storyId));
+      assert.ok(b.overview.includes(claim.text));
+    }
     assert.equal(await generateDailyBriefing(ctx(), "2001-01-01"), null);
   });
 
   test("an overview naming what the items do not name is discarded", async () => {
     const liar = {
       name: "inventa@1",
-      complete: async () => ({ overview: "A Optsolv anunciou o GPT-9 com ganho de 900% em todos os testes." }),
+      complete: async () => ({
+        overview: [{ ref: "B1", text: "A Optsolv anunciou o GPT-9 com ganho de 900% em todos os testes." }],
+      }),
     };
     const result = await generateDailyBriefing({ sql, provider: liar, dailyLimit: 1000 }, today, { force: true });
     assert.deepEqual([result?.items !== undefined, result?.overview], [true, false]);
     assert.equal(grounded("A Atlas AI lançou o framework.", "Atlas AI lança framework"), true);
     assert.equal(grounded("Hoje a Atlas AI cortou 40% do custo.", "Atlas AI lança framework"), false);
   });
+});
+
+test("briefing claims cannot borrow figures or names from another story", () => {
+  const evidence = new Map([
+    ["B1", { storyId: "atlas", headline: "Atlas reduz os custos", excerpt: "A Atlas reduziu os custos em 10%." }],
+    ["B2", { storyId: "lumen", headline: "Lumen reduz os custos", excerpt: "A Lumen reduziu os custos em 40%." }],
+  ]);
+  const falseClaim = "A Atlas reduziu os custos em 40%.";
+  assert.deepEqual(
+    citedClaims(
+      [
+        { ref: "B1", text: falseClaim },
+        { ref: "B2", text: falseClaim },
+        { ref: "B2", text: "Atlas reduziu os custos em 40%." },
+        { ref: "B2", text: "A Lumen reduziu os custos em 4%." },
+        { ref: "B3", text: "A Atlas reduziu os custos em 10%." },
+        { ref: "B1", text: "A Atlas reduziu os custos em 10%." },
+      ],
+      evidence,
+    ),
+    [{ storyId: "atlas", text: "A Atlas reduziu os custos em 10%." }],
+  );
+});
+
+test("weekly briefings keep valid claims and drop invalid evidence across all prose fields", async () => {
+  const [story] = await sql<{ sortAt: string }[]>`
+    SELECT sort_at FROM content.stories WHERE status = 'published' ORDER BY editorial_score DESC NULLS LAST LIMIT 1`;
+  assert.ok(story);
+  const now = new Date(story.sortAt);
+  const key = weekKey(now);
+  const provider = {
+    name: "period-citations@1",
+    async complete(_task: string, _system: string, user: string) {
+      const [valid] = briefingFromHeadlines(user);
+      assert.ok(valid);
+      const invalid = { ref: valid.ref, text: "Zigurat inexistente atingiu 947%." };
+      return {
+        overview: [valid, invalid],
+        executiveSummary: [invalid],
+        technicalHighlights: [invalid, valid],
+      };
+    },
+  };
+  const result = await generatePeriodBriefing({ sql, provider, dailyLimit: 1_000 }, "weekly", key, {
+    force: true,
+    now,
+  });
+  assert.equal(result?.overview, true);
+  const [b] = await sql<
+    {
+      overview: string;
+      meta: { executiveSummary: string | null; technicalHighlights: string[] };
+    }[]
+  >`SELECT overview, meta FROM content.briefings WHERE kind = 'weekly' AND period_key = ${key}`;
+  assert.ok(b);
+  assert.ok(!b.overview.includes("947"));
+  assert.equal(b.meta.executiveSummary, null);
+  assert.equal(b.meta.technicalHighlights.length, 1);
+  assert.ok(!b.meta.technicalHighlights[0]?.includes("947"));
 });
 
 describe("failures are contained", () => {
@@ -283,6 +361,7 @@ describe("failures are contained", () => {
                   summary: "Um guia sintético para testar o corte.",
                   reason: "Teste de corte.",
                   topic: null,
+                  fact: null,
                 }
               : { decisions: [] },
     });

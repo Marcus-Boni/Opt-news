@@ -647,6 +647,16 @@ describe("rate limit", () => {
 });
 
 describe("migrations", () => {
+  const newer = [
+    "0005_github_trending",
+    "0006_model_attempts",
+    "0007_source_collection_state",
+    "0008_discoveries",
+    "0009_story_facts",
+  ];
+  async function rollbackNewer() {
+    for (const migration of newer.toReversed()) assert.equal(await migrateDown(sql), migration);
+  }
   test("0004, 0003 and 0002 revert and reapply on their own", async () => {
     const exists = async (table: string, column = "%") =>
       (
@@ -654,6 +664,7 @@ describe("migrations", () => {
           SELECT count(*)::int AS n FROM information_schema.columns
           WHERE table_schema = 'content' AND table_name = ${table} AND column_name LIKE ${column}`
       )[0]?.n ?? -1;
+    await rollbackNewer();
     assert.equal(await migrateDown(sql), "0004_intelligence_v2");
     assert.equal(await exists("sources", "health_state"), 0);
     assert.equal(await exists("story_sightings"), 0);
@@ -661,10 +672,11 @@ describe("migrations", () => {
     assert.equal(await exists("sources", "link_prefix"), 0);
     assert.equal(await migrateDown(sql), "0002_curation");
     assert.equal(await exists("curation_labels"), 0);
-    assert.deepEqual(await migrateUp(sql), ["0002_curation", "0003_web_list", "0004_intelligence_v2"]);
+    assert.deepEqual(await migrateUp(sql), ["0002_curation", "0003_web_list", "0004_intelligence_v2", ...newer]);
   });
 
   test("down removes every schema and up restores them", async () => {
+    await rollbackNewer();
     assert.equal(await migrateDown(sql), "0004_intelligence_v2");
     assert.equal(await migrateDown(sql), "0003_web_list");
     assert.equal(await migrateDown(sql), "0002_curation");
@@ -676,7 +688,13 @@ describe("migrations", () => {
         >`SELECT count(*)::int AS n FROM pg_namespace WHERE nspname IN ('identity','content','community','meetups','knowledge','ops')`
       )[0]?.n;
     assert.equal(await schemas(), 0);
-    assert.deepEqual(await migrateUp(sql), ["0001_init", "0002_curation", "0003_web_list", "0004_intelligence_v2"]);
+    assert.deepEqual(await migrateUp(sql), [
+      "0001_init",
+      "0002_curation",
+      "0003_web_list",
+      "0004_intelligence_v2",
+      ...newer,
+    ]);
     assert.equal(await schemas(), 6);
   });
 });

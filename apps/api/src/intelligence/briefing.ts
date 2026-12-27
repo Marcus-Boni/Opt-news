@@ -1,11 +1,10 @@
 // N-07 / NX-13 / ADR-0019: daily, weekly and monthly (30-day) briefings.
 // Items, order and sections are decided by rule (one story per event, source cap, MMR diversity and absolute
-// confidence floor for period digests); the model only writes prose from the selected items, and any text naming
-// entities or numbers absent from those items is discarded by `grounded()`.
+// confidence floor for period digests); each model-written claim is checked against its one cited item.
 import type { BriefingMeta } from "@optnews/contracts";
 import { representative } from "../content/stories.ts";
 import { type CallContext, callModel } from "./model.ts";
-import { PROMPT_VERSION, untrusted } from "./prompts.ts";
+import { BRIEFING_PROMPT_VERSION, untrusted } from "./prompts.ts";
 import { applyConfidenceFloor, computeTopicDeltas, diversifyStories, velocityScore } from "./trends.ts";
 
 const MAX_DAILY_ITEMS = 10;
@@ -48,6 +47,62 @@ export function grounded(text: string, corpus: string): boolean {
   }
   const figures = (text.match(/\d+(?:[.,]\d+)?%?/g) ?? []).filter((f) => f.length >= 3 || /[.,%]/.test(f));
   return figures.every((f) => known.includes(f));
+}
+
+interface BriefingClaim {
+  ref: string;
+  text: string;
+}
+
+interface BriefingEvidence {
+  storyId: string;
+  headline: string;
+  excerpt: string;
+}
+
+const normalizeLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const wordTokens = (text: string) => text.match(/[\p{L}\p{N}]+(?:[.,][\p{L}\p{N}]+)*[+#%]*/gu) ?? [];
+const numberTokens = (text: string) => text.match(/[+-]?\d+(?:[.,]\d+)*(?:\s*%)?/g) ?? [];
+const SENTENCE_ARTICLES = new Set(["A", "O", "As", "Os", "Um", "Uma", "No", "Na", "Em"]);
+
+/** Lexical guard against mixing evidence across items. It does not check entailment within a source. */
+export function citedClaims(claims: readonly BriefingClaim[], evidence: ReadonlyMap<string, BriefingEvidence>) {
+  return claims.flatMap(({ ref, text }) => {
+    const item = evidence.get(ref);
+    if (!item) return [];
+    const corpus = `${item.headline} ${item.excerpt}`;
+    const knownWords = new Set(wordTokens(corpus).map((word) => word.toLowerCase()));
+    const knownNumbers = new Set(numberTokens(corpus).map((number) => number.replace(/\s+/g, "")));
+    const knownNames = wordTokens(text).every(
+      (word, index) =>
+        (index === 0 && SENTENCE_ARTICLES.has(word)) ||
+        (!/\p{Lu}/u.test(word) && !/\d/.test(word)) ||
+        knownWords.has(word.toLowerCase()),
+    );
+    const groundedNumbers = numberTokens(text).every((number) => knownNumbers.has(number.replace(/\s+/g, "")));
+    return knownNames && groundedNumbers ? [{ storyId: item.storyId, text }] : [];
+  });
+}
+
+function briefingInput(items: readonly DailyItem[], excerptLimit: number) {
+  const evidence = new Map<string, BriefingEvidence>();
+  const sections = new Map<string, string[]>();
+  for (const [i, item] of items.entries()) {
+    const ref = `B${i + 1}`;
+    const headline = normalizeLine(item.headline).replaceAll("|", " ");
+    const excerpt = normalizeLine(item.summary ?? "").slice(0, excerptLimit);
+    const section = item.label ?? "Outros";
+    const lines = sections.get(section) ?? [];
+    lines.push(`- ${ref} | ${headline} | ${excerpt}`);
+    sections.set(section, lines);
+    evidence.set(ref, { storyId: item.id, headline, excerpt });
+  }
+  const user = [...sections].map(([label, lines]) => `[${label}]\n${untrusted(lines.join("\n"))}`).join("\n");
+  return { user, evidence };
+}
+
+function composeClaims(claims: readonly { text: string }[]): string | null {
+  return claims.map(({ text }) => (/[.!?]$/.test(text) ? text : `${text}.`)).join(" ") || null;
 }
 
 interface DailyItem {
@@ -149,8 +204,6 @@ export async function generateDailyBriefing(
           coalesce((SELECT count(DISTINCT src)::int FROM (
             SELECT es.source_id AS src FROM content.stories es WHERE s.event_id IS NOT NULL AND es.event_id = s.event_id AND es.status = 'published' AND es.source_id IS NOT NULL
             UNION
-            SELECT sg.source_id AS src FROM content.story_sightings sg WHERE sg.story_id = s.id
-            UNION
             SELECT s.source_id AS src WHERE s.source_id IS NOT NULL
           ) u), 1)
         ) AS distinct_sources,
@@ -164,34 +217,20 @@ export async function generateDailyBriefing(
   // A quiet day publishes no empty briefing.
   if (items.length === 0) return null;
 
-  // Sections follow the order of their best item.
-  const sections = [...new Set(items.map((i) => i.label ?? "Outros"))];
-  const user = sections
-    .map((label) =>
-      [
-        `[${label}]`,
-        untrusted(
-          items
-            .filter((i) => (i.label ?? "Outros") === label)
-            .map((i) => `- ${i.headline} | ${(i.summary ?? "").slice(0, 140)}`)
-            .join("\n"),
-        ),
-      ].join("\n"),
-    )
-    .join("\n");
-  const corpus = items.map((i) => `${i.headline} ${i.summary ?? ""}`).join("\n");
-  let overview: string | null = null;
+  const { user, evidence } = briefingInput(items, 140);
+  let overviewClaims: ReturnType<typeof citedClaims> = [];
   try {
     const written = await callModel(
-      { ...ctx, promptVersion: PROMPT_VERSION },
+      { ...ctx, promptVersion: BRIEFING_PROMPT_VERSION },
       `briefing:daily:${key}`,
       "briefing",
       user,
     );
-    overview = grounded(written.overview, corpus) ? written.overview.trim() : null;
+    overviewClaims = citedClaims(written.overview, evidence);
   } catch (error) {
     console.error(JSON.stringify({ msg: "briefing overview failed", key, error: String(error) }));
   }
+  const overview = composeClaims(overviewClaims);
 
   const prevStart = new Date(start.getTime() - 86_400_000);
   const [curTopics, prevTopics] = await Promise.all([
@@ -213,7 +252,7 @@ export async function generateDailyBriefing(
   const stored = items.map((i) => ({ storyId: i.id, section: i.label ?? "Outros", topic: i.topic }));
   await sql`
     INSERT INTO content.briefings (kind, period_key, overview, items, meta, model_version, policy_version)
-    VALUES ('daily', ${key}, ${overview}, ${sql.json(stored)}, ${sql.json(meta as never)}, ${overview ? ctx.provider.name : null}, ${PROMPT_VERSION})
+    VALUES ('daily', ${key}, ${overview}, ${sql.json(stored)}, ${sql.json({ ...meta, citations: { overview: overviewClaims } })}, ${overview ? ctx.provider.name : null}, ${BRIEFING_PROMPT_VERSION})
     ON CONFLICT (kind, period_key) DO UPDATE SET overview = EXCLUDED.overview, items = EXCLUDED.items,
       meta = EXCLUDED.meta, model_version = EXCLUDED.model_version, policy_version = EXCLUDED.policy_version, generated_at = now()`;
   return { key, items: items.length, overview: overview !== null };
@@ -249,8 +288,6 @@ export async function generatePeriodBriefing(
         1,
         coalesce((SELECT count(DISTINCT src)::int FROM (
           SELECT es.source_id AS src FROM content.stories es WHERE s.event_id IS NOT NULL AND es.event_id = s.event_id AND es.status = 'published' AND es.source_id IS NOT NULL
-          UNION
-          SELECT sg.source_id AS src FROM content.story_sightings sg WHERE sg.story_id = s.id
           UNION
           SELECT s.source_id AS src WHERE s.source_id IS NOT NULL
         ) u), 1)
@@ -297,7 +334,7 @@ export async function generatePeriodBriefing(
     };
     await sql`
       INSERT INTO content.briefings (kind, period_key, overview, items, meta, model_version, policy_version)
-      VALUES (${kind}, ${key}, NULL, ${sql.json([])}, ${sql.json(meta as never)}, NULL, ${PROMPT_VERSION})
+      VALUES (${kind}, ${key}, NULL, ${sql.json([])}, ${sql.json(meta as never)}, NULL, ${BRIEFING_PROMPT_VERSION})
       ON CONFLICT (kind, period_key) DO UPDATE SET overview = NULL, items = EXCLUDED.items,
         meta = EXCLUDED.meta, model_version = NULL, policy_version = EXCLUDED.policy_version, generated_at = now()`;
     return { key, kind, items: 0, outcome: "nothing_solid", overview: false };
@@ -309,43 +346,32 @@ export async function generatePeriodBriefing(
     storyCap: 2,
   });
 
-  const sections = [...new Set(items.map((i) => i.label ?? "Outros"))];
-  const user = [
-    `Período: ${kind === "weekly" ? "últimos 7 dias" : "últimos 30 dias"} (${key})`,
-    ...sections.map((label) =>
-      [
-        `[${label}]`,
-        untrusted(
-          items
-            .filter((i) => (i.label ?? "Outros") === label)
-            .map((i) => `- ${i.headline} | ${(i.summary ?? "").slice(0, 160)}`)
-            .join("\n"),
-        ),
-      ].join("\n"),
-    ),
-  ].join("\n");
-
-  const corpus = items.map((i) => `${i.headline} ${i.summary ?? ""}`).join("\n");
-  let overview: string | null = null;
-  let executiveSummary: string | null = null;
-  let technicalHighlights: string[] = [];
+  const { user, evidence } = briefingInput(items, 160);
+  let citations: Record<"overview" | "executiveSummary" | "technicalHighlights", ReturnType<typeof citedClaims>> = {
+    overview: [],
+    executiveSummary: [],
+    technicalHighlights: [],
+  };
 
   try {
     const written = await callModel(
-      { ...ctx, promptVersion: PROMPT_VERSION },
+      { ...ctx, promptVersion: BRIEFING_PROMPT_VERSION },
       `briefing:${kind}:${key}`,
       "period_briefing",
-      user,
+      `Período: ${kind === "weekly" ? "últimos 7 dias" : "últimos 30 dias"} (${key})\n${user}`,
     );
-    overview = grounded(written.overview, corpus) ? written.overview.trim() : null;
-    executiveSummary = grounded(written.executiveSummary, corpus) ? written.executiveSummary.trim() : null;
-    technicalHighlights = written.technicalHighlights
-      .map((h) => h.trim())
-      .filter((h) => h.length > 0 && grounded(h, corpus));
+    citations = {
+      overview: citedClaims(written.overview, evidence),
+      executiveSummary: citedClaims(written.executiveSummary, evidence),
+      technicalHighlights: citedClaims(written.technicalHighlights, evidence),
+    };
   } catch (error) {
     console.error(JSON.stringify({ msg: "period briefing synthesis failed", kind, key, error: String(error) }));
   }
 
+  const overview = composeClaims(citations.overview);
+  const executiveSummary = composeClaims(citations.executiveSummary);
+  const technicalHighlights = citations.technicalHighlights.map(({ text }) => text);
   const meta: BriefingMeta = {
     windowDays,
     confidenceFloor: "ok",
@@ -360,7 +386,7 @@ export async function generatePeriodBriefing(
   const usedModel = overview || executiveSummary || technicalHighlights.length > 0;
   await sql`
     INSERT INTO content.briefings (kind, period_key, overview, items, meta, model_version, policy_version)
-    VALUES (${kind}, ${key}, ${overview}, ${sql.json(stored)}, ${sql.json(meta as never)}, ${usedModel ? ctx.provider.name : null}, ${PROMPT_VERSION})
+    VALUES (${kind}, ${key}, ${overview}, ${sql.json(stored)}, ${sql.json({ ...meta, citations })}, ${usedModel ? ctx.provider.name : null}, ${BRIEFING_PROMPT_VERSION})
     ON CONFLICT (kind, period_key) DO UPDATE SET overview = EXCLUDED.overview, items = EXCLUDED.items,
       meta = EXCLUDED.meta, model_version = EXCLUDED.model_version, policy_version = EXCLUDED.policy_version, generated_at = now()`;
   return { key, kind, items: items.length, outcome: "ok", overview: overview !== null };

@@ -46,9 +46,9 @@ Os quatro pilares são obrigatórios e se ligam de forma rastreável: notícia �
 
 - **Coleta protegida.** RSS, Atom e páginas de listagem sem feed passam por um fetch com proteção contra SSRF, coleta condicional (`ETag` e `Last-Modified`) e detecção de charset.
 - **Seleção em etapas.** Dedupe por URL canônica, pré-filtro, duas notas com limiar por nível de fonte e redação em pt-BR.
-- **Custo sob controle.** Cada chamada ao modelo gera um recibo, o reprocessamento não paga duas vezes e há teto diário de chamadas.
+- **Custo sob controle.** Respostas concluídas são reutilizadas. Cada tentativa consome orçamento e cobranças incertas seguem o [procedimento de recuperação](docs/12-adrs.md#adr-0022--coleta-limitada-custo-por-tentativa-e-evidência-por-afirmação).
 - **Acontecimentos.** Coberturas do mesmo fato viram um card só, agrupadas apenas com confiança alta e com cada decisão auditável.
-- **Briefing diário.** O panorama é escrito pelo modelo e descartado se citar nome ou número ausente das notícias listadas.
+- **Briefing diário.** Cada afirmação do panorama referencia uma notícia da edição. Nomes e números são conferidos contra o item citado.
 
 ### Proveniência e governança
 
@@ -236,7 +236,9 @@ O login simulado é recusado com `NODE_ENV=production`. A lista completa e os fl
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` | — | App registration "Opt News". Obrigatórios com `AUTH_MODE=entra` |
 | `CRON_SECRET` | — | Só para a Vercel, hoje sem curadoria ([ADR-0018](docs/12-adrs.md)). No Kubernetes o worker agenda a coleta por `INGEST_CRON` |
 | `MODEL_PROVIDER` | `simulated` | `foundry` usa o modelo real e exige endpoint e deployment |
-| `MODEL_DAILY_CALL_LIMIT` | `500` | Teto diário de chamadas ao modelo |
+| `MODEL_DAILY_CALL_LIMIT` | `500` | Teto diário de tentativas de modelo |
+| `MODEL_MINUTE_CALL_LIMIT` / `MODEL_HOURLY_CALL_LIMIT` | opcionais | Tetos de tentativas nas janelas móveis de um minuto e uma hora |
+| `INGEST_WORK_BUDGET_SECONDS` | `720` | Prazo para iniciar trabalho de ingestão no worker |
 | `ARTICLE_READING` | `false` | Deixa o modelo ler o artigo, sem guardar. Desligado até aprovação de direitos |
 | `INGEST_PRIVATE_HOSTS` | `127.0.0.1` | Hosts privados liberados à coleta. Só para feeds locais |
 | `SERVE_WEB` | `false` | A API serve o web compilado |
@@ -349,7 +351,7 @@ O **vertical slice 01** está implementado, testado e publicado no ambiente DEV 
 - [ ] Calibração dos limiares com amostra rotulada pelos curadores
 - [x] Login corporativo com Microsoft Entra ID
 - [ ] Observabilidade com OpenTelemetry, painel de jobs e alertas
-- [ ] Reagrupamento após correção de notícia e briefings semanal e mensal
+- [x] Reagrupamento após correção de notícia e briefings semanal e mensal
 
 **Decisões pendentes.** Lista aprovada de fontes e direitos de uso, teto mensal de custo do modelo, tenant e papéis do Entra, hospedagem e identidade visual final. Enquanto isso valem defaults seguros: feeds sintéticos, provedor simulado, login simulado fora de produção e execução local ([docs/13-perguntas-abertas.md](docs/13-perguntas-abertas.md)).
 

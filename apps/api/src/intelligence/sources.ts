@@ -24,6 +24,7 @@ import {
   resolveConnectorUrl,
 } from "./connectors.ts";
 import { guardedFetch } from "./fetch.ts";
+import type { ListingState } from "./listing.ts";
 import { heuristicProvider } from "./model.ts";
 import { collectSource } from "./pipeline.ts";
 import { thresholdsFor } from "./prompts.ts";
@@ -312,15 +313,24 @@ export async function updateSource(
     Object.entries(after).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k as keyof typeof before])),
   ) as Partial<typeof after>;
   if (Object.keys(changed).length > 0) {
-    // A new feed URL, config or resumed source collects on the next worker run and clears stale cooldowns.
-    const collectSoon = changed.feedUrl !== undefined || changed.active === true || changed.config !== undefined;
-    const resetErrors = changed.feedUrl !== undefined || changed.config !== undefined;
+    // A cadence preference must not bypass Retry-After or discard a listing cursor.
+    const { adaptiveCadence: oldCadence, ...oldConnector } = prevConfig;
+    const { adaptiveCadence: newCadence, ...newConnector } = nextConfig;
+    const resetErrors =
+      changed.feedUrl !== undefined ||
+      changed.linkPrefix !== undefined ||
+      JSON.stringify(oldConnector) !== JSON.stringify(newConnector);
+    const collectSoon = resetErrors || changed.active === true;
+    const resetQuiet =
+      oldCadence !== newCadence || collectSoon || changed.tier !== undefined || changed.intervalMinutes !== undefined;
     await db`
       UPDATE content.sources SET name = ${after.name}, feed_url = ${after.feedUrl}, link_prefix = ${after.linkPrefix},
         tier = ${after.tier}, active = ${after.active}, interval_minutes = ${after.intervalMinutes},
         config = ${db.json(after.config as never)},
         last_attempt_at = CASE WHEN ${collectSoon} THEN NULL ELSE last_attempt_at END,
         retry_after_at = CASE WHEN ${collectSoon} THEN NULL ELSE retry_after_at END,
+        listing_state = CASE WHEN ${resetErrors} THEN NULL ELSE listing_state END,
+        adaptive_idle_since = CASE WHEN ${resetQuiet} THEN NULL ELSE adaptive_idle_since END,
         last_error = CASE WHEN ${resetErrors} THEN NULL ELSE last_error END,
         health_state = CASE WHEN ${resetErrors} THEN 'idle' ELSE health_state END,
         etag = CASE WHEN ${resetErrors} THEN NULL ELSE etag END,
@@ -459,10 +469,11 @@ export async function collectSourceNow(
       tier: Tier;
       etag: string | null;
       lastModified: string | null;
+      listingState: ListingState | null;
       config: unknown;
       retryAfterAt: string | null;
     }[]
-  >`SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified, config, retry_after_at
+  >`SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified, listing_state, config, retry_after_at
     FROM content.sources WHERE id = ${id}`;
   if (!source) throw notFound();
   if (source.kind === "submission") throw invalid("Indicações da comunidade não têm feed para coleta.");
@@ -510,6 +521,7 @@ export async function collectSourceNow(
       tier: source.tier,
       etag: source.etag,
       lastModified: source.lastModified,
+      listingState: source.listingState,
       config: parsedConfig.success ? parsedConfig.data : {},
     },
   );

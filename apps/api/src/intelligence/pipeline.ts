@@ -1,23 +1,24 @@
 // Content intelligence pipeline (ADR-0003 strategy D, ADR-0019): collect (RSS, web_list, official/BYOK connectors) →
-// dedupe (recording extra URL sightings as coverage) → prefilter → two independent scores → write → publish → group.
+// dedupe (tracking URL mirrors separately from coverage) → prefilter → two independent scores → write → publish → group.
 // Model calls happen only here (worker), never in a reader's request.
 import { createHash } from "node:crypto";
 import type { CreatableSourceKind, SourceConfig, SourceHealthState } from "@optnews/contracts";
 import { cleanText, publishStory } from "../content/publish.ts";
 import { canonicalUrl } from "../content/url-guard.ts";
-import type { Sql } from "../db/index.ts";
+import type { Sql, Tx } from "../db/index.ts";
 import {
   collectByConnector,
   type ConnectorFetch,
   type ConnectorRuntime,
   DEFAULT_CONNECTOR_BASES,
 } from "./connectors.ts";
-import { groupStory } from "./events.ts";
+import { groupStory, supportedFact } from "./events.ts";
 import { type FeedEntry, parseFeed } from "./feeds.ts";
 import type { FetchResult } from "./fetch.ts";
 import { persistAndEnrichTrending } from "./github-trending.ts";
 import { classifySourceError } from "./health.ts";
-import { listedEntries } from "./listing.ts";
+import { listedEntries, type ListingState } from "./listing.ts";
+import { adaptiveIdleSince, effectiveInterval } from "./cadence.ts";
 import {
   BudgetExceeded,
   type CallContext,
@@ -28,6 +29,7 @@ import {
 } from "./model.ts";
 import {
   DISAGREEMENT,
+  WRITE_PROMPT_VERSION,
   editorialScore,
   MAX_AGE_HOURS,
   material,
@@ -104,6 +106,7 @@ interface Source {
   etag: string | null;
   lastModified: string | null;
   config: SourceConfig | null;
+  listingState?: ListingState | null;
 }
 
 /** Max age before archiving without scoring: 72h for RSS/web_list, up to configured windowDays (max 30d) for 30d connectors. */
@@ -116,7 +119,19 @@ function maxAgeHoursFor(source: Source): number {
   return MAX_AGE_HOURS;
 }
 
-export async function collectSource(deps: IngestDeps, source: Source): Promise<CollectReport> {
+async function linkDiscoveries(tx: Tx, rawId: string) {
+  await tx`INSERT INTO content.story_sightings (story_id, source_id, source_name, original_url, observed_at)
+    SELECT s.id,d.source_id,d.source_name,d.original_url,d.observed_at
+    FROM content.raw_discoveries d JOIN content.raw_items r ON r.id=d.raw_item_id
+    JOIN content.stories s ON s.canonical_url=r.canonical_url AND s.source_id IS DISTINCT FROM d.source_id
+    WHERE d.raw_item_id=${rawId} AND s.status <> 'retracted' ON CONFLICT DO NOTHING`;
+}
+
+export async function collectSource(
+  deps: IngestDeps,
+  source: Source,
+  writeAfter?: Promise<void>,
+): Promise<CollectReport> {
   const { sql } = deps;
   const now = deps.now?.() ?? new Date();
   const report: CollectReport = {
@@ -134,6 +149,8 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
   await sql`UPDATE content.sources SET last_attempt_at = now() WHERE id = ${source.id}`;
   try {
     let entries: FeedEntry[];
+    let listingState: ListingState | null = null;
+    let listingPending = false;
     let nextEtag: string | null = null;
     let nextLastModified: string | null = null;
 
@@ -141,8 +158,8 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
       const listing = source.kind === "web_list";
       if (listing && !deps.fetchPage) throw new Error("leitura de páginas indisponível neste worker");
       const fetched = await deps.fetchFeed(source.feedUrl, {
-        etag: source.etag,
-        lastModified: source.lastModified,
+        etag: listing ? null : source.etag,
+        lastModified: listing ? null : source.lastModified,
         accept: listing ? "html" : "feed",
       });
       const res =
@@ -152,16 +169,20 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
       if (res.notModified) {
         report.notModified = true;
         report.healthState = "ok";
-        await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL, health_state = 'ok', retry_after_at = NULL WHERE id = ${source.id}`;
+        await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL, health_state = 'ok',
+          adaptive_idle_since = ${adaptiveIdleSince(sql, now.toISOString(), true)}, retry_after_at = NULL WHERE id = ${source.id}`;
         return report;
       }
       if (listing && deps.fetchPage) {
         const found = await listedEntries(
           sql,
           deps.fetchPage,
-          { feedUrl: source.feedUrl, linkPrefix: source.linkPrefix ?? source.feedUrl },
+          { ...source, linkPrefix: source.linkPrefix ?? source.feedUrl },
           res.body,
+          now,
         );
+        listingState = found.state;
+        listingPending = found.pending;
         entries = found.entries;
         report.invalid += found.invalid;
       } else {
@@ -203,7 +224,10 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
     }
 
     const maxAgeMs = maxAgeHoursFor(source) * 3_600_000;
+    await writeAfter;
     await sql.begin(async (tx) => {
+      // All collectors, including manual refresh, share the short write phase. Network I/O stays outside it.
+      await tx`SELECT pg_advisory_xact_lock(4201102)`;
       for (const e of entries) {
         let canonical: string;
         try {
@@ -215,37 +239,18 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
         const hash = createHash("sha256")
           .update(`${e.title}\n${e.excerpt ?? ""}`)
           .digest("hex");
-        const [other] = await tx`
-          SELECT 1 FROM content.raw_items WHERE canonical_url = ${canonical} AND NOT (source_id = ${source.id} AND guid = ${e.guid})`;
+        const [other] = await tx<{ id: string; sourceId: string }[]>`
+          SELECT id, source_id FROM content.raw_items WHERE canonical_url = ${canonical}
+            AND NOT (source_id = ${source.id} AND guid = ${e.guid}) FOR UPDATE`;
         if (other) {
           report.duplicates++;
-          // ADR-0019 / NX-13: record a second source seeing the same URL as corroborating coverage (no extra LLM cost).
-          const [existingStory] = await tx<{ id: string; sourceId: string | null; eventId: string | null }[]>`
-            SELECT id, source_id, event_id FROM content.stories
-            WHERE canonical_url = ${canonical} AND status <> 'retracted'
-            ORDER BY (status = 'published') DESC, sort_at ASC LIMIT 1`;
-          if (existingStory && existingStory.sourceId !== source.id) {
-            const [inserted] = await tx<{ storyId: string }[]>`
-              INSERT INTO content.story_sightings (story_id, source_id, source_name, original_url)
-              VALUES (${existingStory.id}, ${source.id}, ${source.name}, ${e.link})
-              ON CONFLICT (story_id, source_id) DO NOTHING RETURNING story_id`;
-            if (inserted) {
+          if (other.sourceId !== source.id) {
+            const inserted =
+              await tx`INSERT INTO content.raw_discoveries (raw_item_id, source_id, source_name, original_url)
+              VALUES (${other.id}, ${source.id}, ${source.name}, ${e.link}) ON CONFLICT DO NOTHING`;
+            if (inserted.count) {
               report.sightings++;
-              await tx`UPDATE content.stories
-                       SET evidence_urls = CASE WHEN NOT (${e.link} = ANY(evidence_urls)) THEN array_append(evidence_urls, ${e.link}) ELSE evidence_urls END
-                       WHERE id = ${existingStory.id}`;
-              if (existingStory.eventId) {
-                await tx`UPDATE content.events e SET last_updated_at = now(),
-                           heat_score = (
-                             SELECT count(DISTINCT src)::int FROM (
-                               SELECT s.source_id AS src FROM content.stories s WHERE s.event_id = e.id AND s.status <> 'retracted' AND s.source_id IS NOT NULL
-                               UNION
-                               SELECT sg.source_id AS src FROM content.story_sightings sg JOIN content.stories s ON s.id = sg.story_id
-                               WHERE s.event_id = e.id AND s.status <> 'retracted'
-                             ) sources
-                           )
-                         WHERE e.id = ${existingStory.eventId}`;
-              }
+              await linkDiscoveries(tx, other.id);
             }
           }
           continue;
@@ -267,10 +272,13 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
       }
     });
 
-    const healthState: SourceHealthState = entries.length === 0 ? "no_results" : report.invalid > 0 ? "partial" : "ok";
+    const healthState: SourceHealthState = report.invalid > 0 ? "partial" : entries.length === 0 ? "no_results" : "ok";
+    const idle = !listingPending && report.invalid === 0 && report.added + report.changed + report.sightings === 0;
     report.healthState = healthState;
     // Validators are kept only after the items are safely stored, so a failed run fetches the full feed again.
     await sql`UPDATE content.sources SET last_success_at = now(), last_error = NULL, health_state = ${healthState},
+              listing_state = ${listingState ? sql.json(listingState as never) : null},
+              adaptive_idle_since = ${adaptiveIdleSince(sql, now.toISOString(), idle)},
               retry_after_at = NULL, etag = ${nextEtag}, last_modified = ${nextLastModified} WHERE id = ${source.id}`;
   } catch (error) {
     const classified = classifySourceError(error);
@@ -279,7 +287,7 @@ export async function collectSource(deps: IngestDeps, source: Source): Promise<C
     const retryAfterAt =
       classified.retryAfterMs !== null ? new Date(now.getTime() + classified.retryAfterMs).toISOString() : null;
     await sql`UPDATE content.sources
-              SET last_error = ${classified.message}, health_state = ${classified.state}, retry_after_at = ${retryAfterAt}
+              SET adaptive_idle_since = NULL, last_error = ${classified.message}, health_state = ${classified.state}, retry_after_at = ${retryAfterAt}
               WHERE id = ${source.id}`;
   }
   return report;
@@ -307,7 +315,11 @@ async function setStatus(sql: Sql, id: string, status: string, extra: { a?: numb
             score_b = coalesce(${extra.b ?? null}, score_b), error = ${extra.error ?? null} WHERE id = ${id}`;
 }
 
-export async function evaluateItem(deps: IngestDeps, item: Pending, topics: ReadonlySet<string>): Promise<Outcome> {
+export async function evaluateItem(
+  deps: IngestDeps,
+  item: Pending,
+  topics: ReadonlySet<string>,
+): Promise<Outcome | "busy"> {
   const { sql } = deps;
   const ctx: CallContext = { sql, promptVersion: PROMPT_VERSION, ...deps.model };
   const user = material(item);
@@ -328,7 +340,12 @@ export async function evaluateItem(deps: IngestDeps, item: Pending, topics: Read
       await setStatus(sql, item.id, "not_selected", { a, b });
       return "not_selected";
     }
-    const w = await callModel(ctx, item.id, "write", `${full}\nTópicos permitidos: ${[...topics].join(", ")}`);
+    const w = await callModel(
+      { ...ctx, promptVersion: WRITE_PROMPT_VERSION },
+      item.id,
+      "write",
+      `${full}\nTópicos permitidos: ${[...topics].join(", ")}`,
+    );
     const reviewReason = forced
       ? null
       : !item.publishedAt
@@ -337,6 +354,9 @@ export async function evaluateItem(deps: IngestDeps, item: Pending, topics: Read
           ? `avaliações divergentes (${a} e ${b})`
           : null;
     const published = await sql.begin(async (tx) => {
+      const [current] =
+        await tx`SELECT id FROM content.raw_items WHERE id=${item.id} AND content_hash=${item.contentHash} FOR UPDATE`;
+      if (!current) return null;
       const result = await publishStory(tx, {
         sourceId: item.sourceId,
         canonicalUrl: item.canonicalUrl,
@@ -357,14 +377,20 @@ export async function evaluateItem(deps: IngestDeps, item: Pending, topics: Read
           provider: PROVIDER,
           upstreamId: item.id,
           modelVersion: deps.model.provider.name,
-          policyVersion: PROMPT_VERSION,
+          policyVersion: `${PROMPT_VERSION}+${WRITE_PROMPT_VERSION}`,
         },
       });
       await tx`UPDATE content.raw_items SET status = 'selected', score_a = ${a}, score_b = ${b}, error = NULL WHERE id = ${item.id}`;
+      if (result.id) {
+        const fact = supportedFact(w.fact, [item.title, item.excerpt, article].join("\n"));
+        await tx`UPDATE content.stories SET fact=${fact ? tx.json(fact) : null}, grouping_pending=true WHERE id=${result.id}`;
+      }
+      await linkDiscoveries(tx, item.id);
       return result;
     });
-    // Grouping failures never undo a selection: the story just stays on its own (re-grouping: NX-11 follow-up).
-    if (published.change === "created" && published.id) {
+    // Grouping failures never undo a selection: the story just stays on its own until the durable pending flag is retried.
+    if (!published) return "busy";
+    if (published.id) {
       await groupStory({ sql, ...deps.model }, published.id).catch((error: unknown) =>
         console.error(JSON.stringify({ msg: "grouping failed", storyId: published.id, error: String(error) })),
       );
@@ -372,8 +398,8 @@ export async function evaluateItem(deps: IngestDeps, item: Pending, topics: Read
     return reviewReason ? "under_review" : "selected";
   } catch (error) {
     // Budget and in-flight receipts leave the item for a later run; nothing is lost or paid twice.
-    if (error instanceof BudgetExceeded || error instanceof ReceiptBusy || error instanceof ProviderUnavailable)
-      return "deferred";
+    if (error instanceof ReceiptBusy) return "busy";
+    if (error instanceof BudgetExceeded || error instanceof ProviderUnavailable) return "deferred";
     const message = String((error as Error).message).slice(0, 500);
     // An invalid answer is saved in its receipt and would be reused, so retrying it is pointless.
     const final = error instanceof InvalidModelOutput;
@@ -383,7 +409,68 @@ export async function evaluateItem(deps: IngestDeps, item: Pending, topics: Read
   }
 }
 
+// Schedule one source per host at a time. Independent downloads overlap, while
+// committing in launch order keeps the owner of a mirrored URL independent of network latency.
+async function collectDue(deps: IngestDeps, sources: Source[], late: () => boolean) {
+  const pending = sources.map((source, index) => ({
+    source,
+    index,
+    host: URL.parse(source.feedUrl)?.hostname ?? source.kind,
+  }));
+  const active = new Set<string>();
+  const reports: CollectReport[] = [];
+  let tail = Promise.resolve();
+  const worker = async () => {
+    while (!late()) {
+      const next = pending.findIndex((task) => !active.has(task.host));
+      if (next < 0) return;
+      const [task] = pending.splice(next, 1);
+      if (!task) return;
+      active.add(task.host);
+      const prior = tail;
+      const ticket = Promise.withResolvers<void>();
+      tail = ticket.promise;
+      try {
+        reports[task.index] = await collectSource(deps, task.source, prior);
+      } finally {
+        await prior;
+        ticket.resolve();
+        active.delete(task.host);
+      }
+    }
+  };
+  const results = await Promise.allSettled(Array.from({ length: 3 }, worker));
+  for (const r of results) if (r.status === "rejected") throw r.reason;
+  return reports.filter(Boolean);
+}
+
+export function collectionSummary(reports: CollectReport[], due: number) {
+  const failed = reports.filter((r) => r.error !== null).length;
+  const partial = reports.filter((r) => r.healthState === "partial").length;
+  const skipped = due - reports.length;
+  return {
+    status: !reports.length
+      ? "not_attempted"
+      : failed === reports.length
+        ? "failed"
+        : failed || partial || skipped
+          ? "partial"
+          : "ok",
+    due,
+    attempted: reports.length,
+    skipped,
+    failed,
+    partial,
+    unchanged: reports.filter((r) => r.notModified).length,
+    empty: reports.filter((r) => r.healthState === "no_results").length,
+    added: reports.reduce((n, r) => n + r.added, 0),
+    duplicates: reports.reduce((n, r) => n + r.duplicates, 0),
+  };
+}
+
 export interface IngestReport {
+  regrouped: number;
+  collection: ReturnType<typeof collectionSummary>;
   collected: CollectReport[];
   submissions: IntakeReport | null;
   outcomes: Record<Outcome, number>;
@@ -401,18 +488,30 @@ export async function runIngest(
   // Hosted runs have a hard time limit: stop starting new work at the deadline; nothing in flight is cut.
   const late = () => options.deadline !== undefined && Date.now() > options.deadline;
   const sources = await sql<Source[]>`
-    SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified, config FROM content.sources
+    SELECT id, name, kind, feed_url, link_prefix, tier, etag, last_modified, listing_state, config FROM content.sources
     WHERE active AND kind <> 'submission'
       AND (${options.force ?? false} OR retry_after_at IS NULL OR retry_after_at <= ${now.toISOString()}::timestamptz)
-      AND (${options.force ?? false} OR last_attempt_at IS NULL OR last_attempt_at < ${now.toISOString()}::timestamptz - make_interval(mins => interval_minutes))
-    ORDER BY id`;
-  const collected = [];
-  for (const s of sources) {
-    if (late()) break;
-    collected.push(await collectSource(deps, s));
-  }
-  const submissions = deps.fetchPage ? await intakeSubmissions(sql, deps.fetchPage) : null;
+      AND (${options.force ?? false} OR last_attempt_at IS NULL OR last_attempt_at < ${now.toISOString()}::timestamptz - make_interval(mins => ${effectiveInterval(sql, now.toISOString())}))
+    ORDER BY tier, id`;
+  const collected = await collectDue(deps, sources, late);
+  const submissions = deps.fetchPage && !late() ? await intakeSubmissions(sql, deps.fetchPage) : null;
   const topics = new Set((await sql<{ slug: string }[]>`SELECT slug FROM content.topics`).map((t) => t.slug));
+  // Retry a bounded slice of previously unfinished grouping. No selection
+  // or writing call is repeated. A provider-wide stop leaves other work pending.
+  const unfinished = await sql<{ id: string }[]>`
+    SELECT id FROM content.stories WHERE grouping_pending AND status <> 'retracted'
+    ORDER BY synced_at, id LIMIT 10`;
+  let regrouped = 0;
+  for (const { id } of unfinished) {
+    if (late()) break;
+    try {
+      await groupStory({ sql, ...deps.model }, id);
+      regrouped++;
+    } catch (error) {
+      if (error instanceof ProviderUnavailable || error instanceof BudgetExceeded) break;
+      console.error(JSON.stringify({ msg: "grouping retry failed", storyId: id, error: String(error) }));
+    }
+  }
   const pending = await sql<Pending[]>`
     SELECT r.id, r.source_id, s.name AS source_name, s.tier, r.title, r.excerpt, r.original_url, r.canonical_url,
       r.published_at, r.observed_at, r.content_hash, r.forced_by
@@ -430,9 +529,16 @@ export async function runIngest(
   for (const item of pending) {
     if (late()) break;
     const outcome = await evaluateItem(deps, item, topics);
-    outcomes[outcome]++;
-    if (outcome === "deferred") break;
+    outcomes[outcome === "busy" ? "deferred" : outcome]++;
+    if (outcome === "deferred") break; // A busy individual receipt does not stop the queue.
   }
   await settleSubmissions(sql);
-  return { collected, submissions, outcomes, outOfTime: late() };
+  return {
+    collected,
+    regrouped,
+    collection: collectionSummary(collected, sources.length),
+    submissions,
+    outcomes,
+    outOfTime: late(),
+  };
 }

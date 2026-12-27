@@ -394,7 +394,7 @@ export function scriptedModel(items: () => FixtureItem[] = () => [...ITEMS, LATE
         });
         return { decisions };
       }
-      return { headline: f.title, summary: excerpt, reason: f.reason, topic: f.topic };
+      return { headline: f.title, summary: excerpt, reason: f.reason, topic: f.topic, fact: null };
     },
   };
   return model;

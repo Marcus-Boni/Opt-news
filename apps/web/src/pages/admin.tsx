@@ -465,7 +465,7 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const rawUrl = String(f.get("feedUrl") ?? "").trim();
-    const config = connectorConfigFromForm(kind, f);
+    const config = needsUrl && f.has("adaptiveCadence") ? { adaptiveCadence: true } : connectorConfigFromForm(kind, f);
     const res = await create.run(() =>
       api("createSource", {
         body: {
@@ -572,6 +572,7 @@ function NewSourceForm({ onCancel }: { onCancel: () => void }) {
           <FieldLabel htmlFor="nova-fonte-intervalo">Coletar a cada</FieldLabel>
           <IntervalSelect id="nova-fonte-intervalo" defaultValue={preset?.intervalMinutes ?? 60} />
         </Field>
+        {needsUrl && <AdaptiveCadenceField enabled={preset?.kind === kind && preset.config.adaptiveCadence === true} />}
       </FieldGroup>
       <ProblemNote error={create.error} />
       <div className="flex gap-2">
@@ -858,6 +859,20 @@ export function Admin() {
   );
 }
 
+function AdaptiveCadenceField({ enabled }: { enabled: boolean }) {
+  return (
+    <Field>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" name="adaptiveCadence" defaultChecked={enabled} aria-describedby="cadencia-ajuda" />
+        <span>Reduzir a frequência quando a fonte estiver sem novidades</span>
+      </label>
+      <FieldDescription id="cadencia-ajuda">
+        O intervalo configurado é o mínimo. Fontes T1 mantêm o intervalo fixo.
+      </FieldDescription>
+    </Field>
+  );
+}
+
 function ConfigForm({
   source,
   canAdmin,
@@ -873,12 +888,15 @@ function ConfigForm({
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const config = connectorConfigFromForm(source.kind, f);
+    const feedUrl = String(f.get("feedUrl") ?? "").trim();
+    const config = feed
+      ? { ...source.config, adaptiveCadence: f.has("adaptiveCadence") || undefined }
+      : connectorConfigFromForm(source.kind, f);
     const body = canAdmin
       ? {
           intervalMinutes: Number(f.get("interval")),
           name: String(f.get("name") ?? ""),
-          ...(feed && { feedUrl: String(f.get("feedUrl") ?? "") }),
+          ...(feed && feedUrl !== source.feedUrl && { feedUrl }),
           ...(listing && { linkPrefix: String(f.get("linkPrefix") ?? "") }),
           ...(config && { config }),
           tier: String(f.get("tier")) as "T1" | "T1_5" | "T2",
@@ -954,6 +972,7 @@ function ConfigForm({
             <IntervalSelect id="fonte-intervalo" defaultValue={source.intervalMinutes} />
           </Field>
         </div>
+        {canAdmin && feed && <AdaptiveCadenceField enabled={source.config.adaptiveCadence === true} />}
       </FieldGroup>
       <ProblemNote error={save.error} />
       <div className="flex items-center gap-3">
@@ -1040,7 +1059,7 @@ function CollectNowButton({ source, onDone }: { source: SourceDetail; onDone: ()
       } else {
         const parts = [
           r.added > 0 && `+${plural(r.added, "novo item", "novos itens")}`,
-          r.sightings > 0 && `+${plural(r.sightings, "confirmação de URL", "confirmações de URL")}`,
+          r.sightings > 0 && `+${plural(r.sightings, "registro da mesma URL", "registros da mesma URL")}`,
           r.changed > 0 && `${plural(r.changed, "atualizado", "atualizados")}`,
         ].filter(Boolean);
         toast.success("Coleta concluída", {

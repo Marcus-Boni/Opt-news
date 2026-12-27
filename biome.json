@@ -7,6 +7,7 @@
       "!**/dist",
       "!.vercel",
       "!.agents",
+      "!.omx",
       "!.claude",
       "!docs/openapi-v1.json",
       "!docs/marca"

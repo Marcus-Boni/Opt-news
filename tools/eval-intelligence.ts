@@ -3,11 +3,12 @@
 // MMR story diversity, technical entity extraction and Retry-After parsing across fixed regression cases.
 // Usage: npm run eval:intelligence
 import assert from "node:assert/strict";
-import { grounded } from "../apps/api/src/intelligence/briefing.ts";
+import { citedClaims, grounded } from "../apps/api/src/intelligence/briefing.ts";
 import { sanitizeTechQuery } from "../apps/api/src/intelligence/connectors.ts";
 import { extractEntities, sharedEntities } from "../apps/api/src/intelligence/entities.ts";
 import { parseRetryAfter } from "../apps/api/src/intelligence/health.ts";
 import { applyConfidenceFloor, diversifyStories, velocityScore } from "../apps/api/src/intelligence/trends.ts";
+import { evaluateCompactVectors, evaluateSecondVote } from "./eval-intelligence-experiments.ts";
 
 interface Check {
   name: string;
@@ -15,6 +16,37 @@ interface Check {
 }
 
 const checks: Check[] = [
+  {
+    name: "claim evidence: precision and recall on labeled cross-source, percentage and missing-reference cases",
+    run: () => {
+      const evidence = new Map([
+        ["B1", { storyId: "atlas", headline: "Atlas reduz custos", excerpt: "Redução de 10% no processamento." }],
+        ["B2", { storyId: "lumen", headline: "Lumen reduz custos", excerpt: "Redução de 40% no processamento." }],
+      ]);
+      const cases = [
+        { ref: "B1", text: "A Atlas reduziu os custos em 10%.", expected: "atlas" },
+        { ref: "B2", text: "A Lumen reduziu os custos em 40%.", expected: "lumen" },
+        { ref: "B1", text: "A Atlas reduziu os custos em 40%.", expected: null },
+        { ref: "B2", text: "A Atlas reduziu os custos em 40%.", expected: null },
+        { ref: "B1", text: "A Atlas reduziu os custos em 1%.", expected: null },
+        { ref: "B2", text: "A Lumen reduziu os custos em 4%.", expected: null },
+        { ref: "B3", text: "A Lumen reduziu os custos em 40%.", expected: null },
+      ];
+      let correctCitations = 0;
+      let accepted = 0;
+      for (const { expected, ...claim } of cases) {
+        const [result] = citedClaims([claim], evidence);
+        if (result) accepted++;
+        if (result?.storyId === expected) correctCitations++;
+      }
+      const labeled = cases.filter(({ expected }) => expected !== null).length;
+      const precision = accepted > 0 ? correctCitations / accepted : 0;
+      const recall = correctCitations / labeled;
+      assert.equal(precision, 1);
+      assert.equal(recall, 1);
+      console.log(`      precisão=${precision}, revocação=${recall} (${cases.length} afirmações sintéticas)`);
+    },
+  },
   {
     name: "grounding: accepts cited facts and rejects hallucinated models/figures",
     run: () => {
@@ -124,6 +156,17 @@ const checks: Check[] = [
         out.map((i) => i.id),
         ["a1", "b1", "a3", "stale"],
       );
+      const rerun = diversifyStories([...pool].reverse(), { limit: 4, storyCap: 2, maxPerSource: 2 });
+      const fresh = out.filter(({ inWindow }) => inWindow);
+      const sourceCoverage = new Set(fresh.map(({ sourceId }) => sourceId)).size / 3;
+      const temporalCompliance = out.slice(0, 3).filter(({ inWindow }) => inWindow).length / 3;
+      const repeatability = out.filter(({ id }, index) => rerun[index]?.id === id).length / out.length;
+      assert.equal(sourceCoverage, 1);
+      assert.equal(temporalCompliance, 1);
+      assert.equal(repeatability, 1);
+      console.log(
+        `      cobertura de fontes=${sourceCoverage}, ordem temporal=${temporalCompliance}, repetibilidade=${repeatability}`,
+      );
     },
   },
   {
@@ -134,6 +177,25 @@ const checks: Check[] = [
       const e2 = extractEntities("Benchmarks do AgentCore 2.5 da Atlas em serviços .NET");
       const shared = sharedEntities(e1, e2);
       assert.ok(shared.length >= 3, `expected >= 3 shared entities, got ${shared.join(",")}`);
+    },
+  },
+  {
+    name: "second vote: replay demonstrates why the ±12 cutoff rule stays experimental",
+    run: () => {
+      const { evaluated, fixed, conditional, changed } = evaluateSecondVote();
+      console.log(
+        `      ${evaluated} candidatos sintéticos, ${fixed} → ${conditional} chamadas de nota, ${changed} mudança(s) de decisão`,
+      );
+    },
+  },
+  {
+    name: "compact vectors: INT8 retains at least 95% of Float32 top-5 matches on fixed synthetic fixtures",
+    run: () => {
+      const { corpus, queries, dimension, recallAt5, floatBytes, int8Bytes } = evaluateCompactVectors();
+      console.log(
+        `      recall@5 ${(100 * recallAt5).toFixed(2)}% em ${queries} consultas e ${corpus} vetores de ${dimension} dimensões`,
+      );
+      console.log(`      bytes brutos Float32 ${floatBytes} → INT8 ${int8Bytes}, sem metadados nem índice`);
     },
   },
   {

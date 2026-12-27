@@ -37,6 +37,7 @@ function steady(name: string, score: number) {
           summary: "Resumo sintético escrito a partir do material.",
           reason: "Relevante para o teste.",
           topic: null,
+          fact: null,
         };
       if (task === "group") return { decisions: [] };
       return { overview: "Panorama sintético do dia de teste." };

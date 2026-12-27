@@ -93,8 +93,6 @@ export const STORY_COUNTS = (db: Db) => db`
     coalesce((SELECT count(DISTINCT src)::int FROM (
       SELECT es.source_id AS src FROM content.stories es WHERE s.event_id IS NOT NULL AND es.event_id = s.event_id AND es.status = 'published' AND es.source_id IS NOT NULL
       UNION
-      SELECT sg.source_id AS src FROM content.story_sightings sg WHERE sg.story_id = s.id
-      UNION
       SELECT s.source_id AS src WHERE s.source_id IS NOT NULL
     ) u), 1)
   ) AS distinct_sources`;

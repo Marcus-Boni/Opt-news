@@ -430,6 +430,7 @@ export type SourceHealthState = z.infer<typeof SourceHealthState>;
 
 /** Non-secret per-connector configuration stored on content.sources. Secrets live strictly in env / Key Vault. */
 export const SourceConfig = z.strictObject({
+  adaptiveCadence: z.boolean().optional(),
   query: z.string().trim().min(1).max(200).optional(),
   subreddit: z
     .string()

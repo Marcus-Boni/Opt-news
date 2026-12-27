@@ -19,7 +19,10 @@ const Env = z.object({
   /** Foundry resource endpoint and deployment name; auth is Entra only (az login / managed identity). */
   FOUNDRY_ENDPOINT: z.url({ protocol: /^https$/ }).optional(),
   FOUNDRY_DEPLOYMENT: z.string().min(1).optional(),
+  MODEL_MINUTE_CALL_LIMIT: z.coerce.number().int().min(0).optional(),
+  MODEL_HOURLY_CALL_LIMIT: z.coerce.number().int().min(0).optional(),
   MODEL_DAILY_CALL_LIMIT: z.coerce.number().int().min(0).default(500),
+  INGEST_WORK_BUDGET_SECONDS: z.coerce.number().int().min(1).max(86400).default(720),
   /** Hostnames collectors may reach on private addresses: local fake feeds only. Empty in any shared environment. */
   INGEST_PRIVATE_HOSTS: z
     .string()

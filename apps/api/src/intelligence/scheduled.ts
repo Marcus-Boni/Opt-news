@@ -52,6 +52,8 @@ export function ingestDeps(config: Config, sql: Sql): IngestDeps {
           ? foundryProvider({ endpoint: config.FOUNDRY_ENDPOINT ?? "", deployment: config.FOUNDRY_DEPLOYMENT ?? "" })
           : heuristicProvider,
       dailyLimit: config.MODEL_DAILY_CALL_LIMIT,
+      minuteLimit: config.MODEL_MINUTE_CALL_LIMIT,
+      hourlyLimit: config.MODEL_HOURLY_CALL_LIMIT,
     },
     language: config.CONTENT_LANGUAGE,
     fetchPage,
@@ -88,7 +90,7 @@ export function registerCron(app: FastifyInstance, config: Config, sql: Sql): vo
   });
 }
 
-/** `deadline` (epoch ms) bounds a hosted run; the long-running worker passes none. */
+/** Stop starting ingestion work at the deadline, leaving the remaining time for briefings. */
 export async function runScheduled(deps: IngestDeps, force: boolean, deadline?: number) {
   const started = Date.now();
   const now = new Date(started);
@@ -105,11 +107,12 @@ export async function runScheduled(deps: IngestDeps, force: boolean, deadline?: 
     await generatePeriodBriefing(modelCtx, "monthly", monthKey(now), { force: true, now }),
   ];
   // Summarize any new GitHub Trending repos and refresh today's edition overview (reuses receipts when unchanged).
-  const trendingSummarized = await summarizePendingTrendingRepos(modelCtx, { limit: 25 });
+  const late = () => deadline !== undefined && Date.now() > deadline;
+  const trendingSummarized = late() ? 0 : await summarizePendingTrendingRepos(modelCtx, { limit: 25, deadline });
   const today = dayKey(now);
   const trendingOverviews = {
-    daily: await generateTrendingEditionOverview(modelCtx, { period: "daily", snapshotDate: today }),
-    weekly: await generateTrendingEditionOverview(modelCtx, { period: "weekly", snapshotDate: today }),
+    daily: late() ? false : await generateTrendingEditionOverview(modelCtx, { period: "daily", snapshotDate: today }),
+    weekly: late() ? false : await generateTrendingEditionOverview(modelCtx, { period: "weekly", snapshotDate: today }),
   };
   const summary = {
     msg: "content.ingest done",

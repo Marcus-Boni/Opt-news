@@ -411,7 +411,13 @@ function repoMaterial(r: {
 /** Generates structured pt-BR technical dossiers for trending repos without an up-to-date summary. */
 export async function summarizePendingTrendingRepos(
   ctx: Omit<CallContext, "promptVersion">,
-  options: { repoIds?: string[]; period?: TrendingPeriod; snapshotDate?: string; limit?: number } = {},
+  options: {
+    repoIds?: string[];
+    period?: TrendingPeriod;
+    snapshotDate?: string;
+    limit?: number;
+    deadline?: number | undefined;
+  } = {},
 ): Promise<number> {
   const { sql } = ctx;
   const topicsRows = await sql<{ slug: string }[]>`SELECT slug FROM content.topics ORDER BY position`;
@@ -446,6 +452,7 @@ export async function summarizePendingTrendingRepos(
 
   let done = 0;
   for (const r of rows) {
+    if (options.deadline !== undefined && Date.now() > options.deadline) break;
     try {
       const user = repoMaterial({ ...r, period, topics: topicSlugs });
       const brief = await callModel(

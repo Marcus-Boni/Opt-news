@@ -546,13 +546,13 @@ export function StoryPage() {
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Cobertura e corroboração</p>
+                <p className="text-muted-foreground">Cobertura do acontecimento</p>
                 <div className="mt-1.5 flex items-center gap-2">
                   <EvidenceBadge evidence={s.evidence} />
                 </div>
                 <p className="mt-1.5 text-xs text-muted-foreground">
                   {s.evidence.confidence === "corroborated"
-                    ? `Reportada independentemente por ${plural(s.evidence.sourcesCount, "fonte distinta", "fontes distintas")}.`
+                    ? `Acontecimento coberto por ${plural(s.evidence.sourcesCount, "fonte distinta", "fontes distintas")}.`
                     : s.evidence.confidence === "thin_evidence"
                       ? "Fonte única com nota próxima ao corte editorial; valide o material original."
                       : "Ainda relatada por uma única fonte monitorada."}

@@ -238,7 +238,7 @@ export function RadarPage() {
   return (
     <Page
       title={`Últimos ${days} dias`}
-      subtitle="Sinais mais fortes de IA e tecnologia por corroboração entre fontes, recência e diversidade de histórias."
+      subtitle="Notícias de IA e tecnologia selecionadas pela cobertura em várias fontes, recência e diversidade."
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" onClick={copyMarkdown} disabled={!data}>
@@ -425,8 +425,8 @@ export function RadarPage() {
             >
               {r.outcome === "nothing_solid" ? (
                 <Empty action={<NextStep to="/explorar">Abrir o feed completo</NextStep>}>
-                  Nenhuma notícia atingiu o piso mínimo de confiança (corroboração entre fontes ou nota editorial forte)
-                  nos últimos {r.windowDays} dias com estes filtros. Preferimos não ranquear ruído.
+                  Nenhuma notícia atingiu o piso mínimo de confiança (cobertura por várias fontes ou nota editorial
+                  forte) nos últimos {r.windowDays} dias com estes filtros. Preferimos não ranquear ruído.
                   {r.weakSignal && (
                     <span className="mt-2 block text-foreground">Sinal fraco mais próximo: “{r.weakSignal}”.</span>
                   )}

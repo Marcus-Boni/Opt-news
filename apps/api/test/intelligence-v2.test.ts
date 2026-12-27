@@ -985,7 +985,8 @@ describe("multi-source connectors, sightings, entity recall, Radar 30d and perio
     const readinessRes = await diego.get("/api/v1/admin/connectors");
     assert.equal(readinessRes.statusCode, 200);
     const readiness = readinessRes.json() as { kind: string; configured: boolean; requiresKey: boolean }[];
-    assert.equal(readiness.length, 9);
+    assert.equal(readiness.length, 10);
+    assert.equal(readiness.find((c) => c.kind === "github_trending")?.configured, true);
     assert.equal(readiness.find((c) => c.kind === "hackernews")?.configured, true);
     assert.equal(readiness.find((c) => c.kind === "x_api")?.configured, false);
     assert.equal(readiness.find((c) => c.kind === "scrapecreators")?.configured, false);

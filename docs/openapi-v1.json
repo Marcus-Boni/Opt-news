@@ -9153,6 +9153,9 @@
                       "config": {
                         "type": "object",
                         "properties": {
+                          "adaptiveCadence": {
+                            "type": "boolean"
+                          },
                           "query": {
                             "type": "string",
                             "minLength": 1,
@@ -9461,6 +9464,9 @@
                   "config": {
                     "type": "object",
                     "properties": {
+                      "adaptiveCadence": {
+                        "type": "boolean"
+                      },
                       "query": {
                         "type": "string",
                         "minLength": 1,
@@ -9636,6 +9642,9 @@
                     "config": {
                       "type": "object",
                       "properties": {
+                        "adaptiveCadence": {
+                          "type": "boolean"
+                        },
                         "query": {
                           "type": "string",
                           "minLength": 1,
@@ -10261,6 +10270,9 @@
                     "config": {
                       "type": "object",
                       "properties": {
+                        "adaptiveCadence": {
+                          "type": "boolean"
+                        },
                         "query": {
                           "type": "string",
                           "minLength": 1,
@@ -10669,6 +10681,9 @@
                   "config": {
                     "type": "object",
                     "properties": {
+                      "adaptiveCadence": {
+                        "type": "boolean"
+                      },
                       "query": {
                         "type": "string",
                         "minLength": 1,
@@ -10834,6 +10849,9 @@
                     "config": {
                       "type": "object",
                       "properties": {
+                        "adaptiveCadence": {
+                          "type": "boolean"
+                        },
                         "query": {
                           "type": "string",
                           "minLength": 1,

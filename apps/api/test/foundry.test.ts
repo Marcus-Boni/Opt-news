@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { TokenCredential } from "@azure/identity";
 import { foundryProvider, responseSchema } from "../src/intelligence/foundry.ts";
-import { InvalidModelOutput, OUTPUTS, ProviderUnavailable, type Task } from "../src/intelligence/model.ts";
+import {
+  InvalidModelOutput,
+  OUTPUTS,
+  ProviderUnavailable,
+  type Task,
+  UnknownModelOutcome,
+} from "../src/intelligence/model.ts";
 
 function setup(replies: (() => Response)[]) {
   const calls: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
@@ -78,16 +84,29 @@ describe("foundry provider", () => {
     for (const task of Object.keys(OUTPUTS) as Task[]) walk(responseSchema(task));
   });
 
-  test("retries throttling and server errors, honouring retry-after-ms, and reuses the token", async () => {
+  test("retries explicit throttling, honouring retry-after-ms, and reuses the token", async () => {
     const { provider, calls, waits, tokens } = setup([
       () => new Response("muitas", { status: 429, headers: { "retry-after-ms": "1200" } }),
-      () => new Response("falha", { status: 503 }),
+      () => new Response("ainda limitado", { status: 429 }),
       ok({ label: "PASS", reason: "lançamento de modelo" }),
     ]);
     assert.deepEqual(await provider.complete("prefilter", "s", "u"), { label: "PASS", reason: "lançamento de modelo" });
     assert.equal(calls.length, 3);
     assert.equal(waits[0], 1200);
     assert.equal(tokens(), 1);
+  });
+
+  test("returns ambiguous failures to receipt recovery without replaying the request", async () => {
+    for (const failure of [
+      () => new Response("falha", { status: 503 }),
+      () => {
+        throw new Error("timeout após o envio");
+      },
+    ]) {
+      const { provider, calls } = setup([failure, ok({ attentionScore: 81 })]);
+      await assert.rejects(provider.complete("score_a", "s", "u"), UnknownModelOutcome);
+      assert.equal(calls.length, 1);
+    }
   });
 
   test("permission and quota errors surface with the service detail; nothing is retried", async () => {
